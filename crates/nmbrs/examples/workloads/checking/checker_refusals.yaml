@@ -1,0 +1,49 @@
+#!/usr/bin/env nmbrs
+# checker_refusals.yaml — what `nmbrs check` refuses in a workload's
+# own verification rules (docs/guide/checking_workloads.md).
+#
+# A workload says how it is to be checked in `#@` comments or a
+# `verify:` block. Those rules are read before anything runs, and
+# rules that are wrong are refused with what to write, never run as
+# though they said something else.
+#
+# A workload cannot show that about itself: a file whose own rules are
+# refused has no rules left to check it with. So the refused rules
+# live in fixture files beside this one, and each case here checks a
+# fixture with the `check` directive:
+#
+#   #@ case <name>
+#   #@   check <path>          the file to run `nmbrs check` on, from
+#   #@                         this workload's directory
+#   #@   expect-fail <regex>   the check must fail, saying this
+#
+# A `check` case runs `nmbrs check <path>` and not this workload, so
+# it takes no `run`, `again` or `session`. A fixture's name does not
+# end in `.yaml` or `.yml`, which keeps a check of the whole directory
+# from taking it for a workload.
+#
+#   nmbrs check checker_refusals.yaml
+#   nmbrs check fixtures/expect_fail_misspelled.yaml.txt     # fails, by design
+
+scenarios:
+  default: [a]
+
+phases:
+  a:
+    cycles: 3
+    ops:
+      one:
+        stmt: "checked {cycle}"
+
+# This workload runs, like any example.
+#@ case the_workload_itself_runs
+#@   run
+#@   expect 1 completed, 0 failed
+# The failure directive has one spelling.
+#@ case a_misspelled_directive_is_refused
+#@   check fixtures/expect_fail_misspelled.yaml.txt
+#@   expect-fail `expect_fail` is not a directive; write `expect-fail`
+# A `check` case says nothing about running the workload it is in.
+#@ case check_and_run_in_one_case_are_refused
+#@   check fixtures/check_with_run.yaml.txt
+#@   expect-fail `check` and `run` are in one case

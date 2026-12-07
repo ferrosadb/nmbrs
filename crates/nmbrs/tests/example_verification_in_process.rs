@@ -105,6 +105,7 @@ async fn concurrent_executions_capture_their_own_output_and_pass_their_checks() 
         let case = VerifyCase {
             again: Vec::new(),
             session_cwd: false,
+            check: None,
             name: format!("ex{i}"),
             run_args: vec![],
             expects: vec![regex::Regex::new(&format!("ex{i}-1")).unwrap()],

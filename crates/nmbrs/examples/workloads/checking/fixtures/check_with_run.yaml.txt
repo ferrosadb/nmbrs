@@ -1,0 +1,21 @@
+# A fixture for ../checker_refusals.yaml, not an example to run.
+#
+# Its one case both names a file to check and says how to run this
+# workload. A `check` case runs nothing of the workload it is written
+# in, so the two do not go together and `nmbrs check` refuses the
+# rules.
+
+scenarios:
+  default: [a]
+
+phases:
+  a:
+    cycles: 1
+    ops:
+      one:
+        stmt: "never printed"
+
+#@ case both
+#@   check expect_fail_misspelled.yaml.txt
+#@   run cycles=2
+#@   expect never

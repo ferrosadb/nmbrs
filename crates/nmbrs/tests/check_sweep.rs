@@ -63,3 +63,50 @@ fn cli_check_sweep_over_examples_is_green() {
 }
 
 mod scratch;
+
+/// `nmbrs check` refuses the directive spelled `expect_fail`, in a
+/// comment and in a `verify:` block, and says what to write. The case
+/// is not run as though it expected nothing.
+#[test]
+fn cli_check_refuses_expect_fail_spelled_with_an_underscore() {
+    let body = "scenarios:\n  default: [a]\nphases:\n  a:\n    cycles: 1\n    ops:\n      one:\n        stmt: \"x\"\n";
+    for (label, tail) in [
+        ("comment", "#@ run\n#@ expect_fail boom\n"),
+        (
+            "block",
+            "verify: { run: cycles=1, expect_fail: \"boom\" }\n",
+        ),
+    ] {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let sandbox = std::env::temp_dir().join(format!(
+            "nmbrs-check-spelling-{label}-{}-{nanos}-{}",
+            std::process::id(),
+            scratch::seq()
+        ));
+        std::fs::create_dir_all(&sandbox).expect("create sandbox");
+        let workload = sandbox.join("w.yaml");
+        std::fs::write(&workload, format!("{body}{tail}")).expect("write workload");
+
+        let out = Command::new(env!("CARGO_BIN_EXE_nmbrs"))
+            .current_dir(&sandbox)
+            .arg("check")
+            .arg(&workload)
+            .output()
+            .expect("run nmbrs check");
+        let combined = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let _ = std::fs::remove_dir_all(&sandbox);
+
+        assert!(!out.status.success(), "{label}: check passed:\n{combined}");
+        assert!(
+            combined.contains("write `expect-fail`"),
+            "{label}: {combined}"
+        );
+    }
+}

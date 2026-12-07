@@ -173,6 +173,21 @@ fn is_sequenced(case: &VerifyCase) -> bool {
     case.session_cwd || !case.again.is_empty()
 }
 
+/// A `check <path>` case, in process: the fixture's rules are read as
+/// `nmbrs check` reads them. Rules it refuses are the case's result,
+/// held against the case's expectations (`Ok(true)` when they hold).
+/// Rules it accepts would have to be run to have a result, which is
+/// left to the subprocess sweep (`Ok(false)`).
+fn check_fixture_in_process(workload: &str, path: &str, case: &VerifyCase) -> Result<bool, String> {
+    let target = nmbrs_workload::verify::check_target(workload, path)?;
+    let text =
+        std::fs::read_to_string(&target).map_err(|e| format!("read {}: {e}", target.display()))?;
+    match VerifyPlan::parse(&text) {
+        Ok(_) => Ok(false),
+        Err(refusal) => check_case_output(case, &refusal, false, false).map(|()| true),
+    }
+}
+
 /// Verify every `*.yaml`/`*.yml` under `examples` as concurrent
 /// in-process executions sharing one session, ≤`max_concurrent`.
 async fn verify_examples_in_process(
@@ -227,6 +242,21 @@ async fn verify_examples_in_process(
         let abs = f.canonicalize().unwrap_or(f).to_string_lossy().into_owned();
         for case in plan.cases {
             let label = format!("{file_label}::{}", case.name);
+            // A `check` case runs no workload: it checks the fixture it
+            // names. Here that is the fixture's rules read in process;
+            // the subprocess sweep (`check_sweep`) runs `nmbrs check` on
+            // it for real.
+            if let Some(path) = &case.check {
+                match check_fixture_in_process(&abs, path, &case) {
+                    Ok(true) => summary.passed += 1,
+                    Ok(false) => summary.skipped.push(format!(
+                        "{label}: the fixture's rules are well formed, and running its \
+                         cases is the subprocess sweep's"
+                    )),
+                    Err(e) => summary.failures.push(format!("{label}: {e}")),
+                }
+                continue;
+            }
             let obs = Arc::new(RunStateFeedObserver::new(&label));
             let p = Pending {
                 label,
@@ -574,6 +604,7 @@ ops: { t: { stmt: \"X\" } }\n\
             run_args: _,
             again: _,
             session_cwd: _,
+            check: _,
             expects: _,
             expect_fails: _,
             timeout: _,
@@ -606,6 +637,15 @@ ops: { t: { stmt: \"X\" } }\n\
         is_sequenced(cwd_case),
         "`#@ session cwd` defeats harness session injection — must route sequenced"
     );
+
+    // `#@ check` runs no workload at all: the sweep takes such a case out
+    // before either path and reads the fixture's rules in process.
+    let checking = VerifyPlan::parse(
+        "ops: { t: { stmt: \"X\" } }\n#@ check fixtures/f.txt\n#@ expect-fail DELTA\n",
+    )
+    .expect("check parses");
+    assert_eq!(checking.cases[0].check.as_deref(), Some("fixtures/f.txt"));
+    assert!(checking.cases[0].run_args.is_empty());
 
     // `#@ requires` is plan-level: the whole file is skipped, no case runs.
     let skipped = VerifyPlan::parse("ops: { t: { stmt: \"X\" } }\n#@ requires backend\n")

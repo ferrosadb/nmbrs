@@ -1,0 +1,20 @@
+# A fixture for ../checker_refusals.yaml, not an example to run.
+#
+# Its verification rules spell the failure directive `expect_fail`.
+# `nmbrs check` refuses the file for that, before running anything,
+# and says what to write. The name ends in `.txt` so that a check of
+# the whole directory does not pick it up as a workload of its own.
+
+scenarios:
+  default: [a]
+
+phases:
+  a:
+    cycles: 1
+    ops:
+      one:
+        stmt: "never printed"
+
+#@ case misspelled
+#@   run
+#@   expect_fail boom

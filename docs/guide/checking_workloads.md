@@ -64,6 +64,7 @@ verify:
 | `expect <regex>` | A regex that **must** match the run's combined stdout+stderr. Repeatable; in YAML, a string or a list. |
 | `expect-fail <regex>` | The run must exit **non-zero** *and* match `<regex>` (for workloads that demonstrate an error). |
 | `requires <reason>` | Skip this file (e.g. it needs external infrastructure); the reason is reported. |
+| `check <path>` | The case runs `nmbrs check` on the file at `<path>`, from this workload's directory, and does not run this workload. Its `expect` / `expect-fail` read what that check printed. Takes no `run`, `again` or `session`. |
 | `timeout <secs>` | Per-case run timeout (default 90s). |
 | `case <name>` | Start a new named case — a file may declare several. |
 
@@ -71,3 +72,31 @@ Each `nmbrs run` is launched in a sandbox working directory with a fresh
 `--session-path`, so checks don't depend on prior-run state or pollute your
 project. Exit code is `0` when every case passes (skips are fine), non-zero
 otherwise.
+
+## Checking what the checker refuses
+
+A workload cannot show that its own rules are refused: a file whose
+rules do not parse has no rules left to check it with. A `check` case
+points at another file instead:
+
+```yaml
+#@ case a_misspelled_directive_is_refused
+#@   check fixtures/expect_fail_misspelled.yaml.txt
+#@   expect-fail `expect_fail` is not a directive; write `expect-fail`
+```
+
+The case passes when `nmbrs check fixtures/expect_fail_misspelled.yaml.txt`
+fails and says that. The file it checks is a fixture: give it a name
+that does not end in `.yaml` or `.yml` (`something.yaml.txt`), so that
+`nmbrs check <directory>` does not take it for a workload and fail on
+it. `nmbrs check <file>` checks any file it is given by name.
+
+A `check` case needs its workload to be a file, since the path is
+relative to it; a bundled workload checked by its catalog name has no
+directory, and such a case fails saying so.
+
+The directive is spelled `expect-fail`. `expect_fail` is refused in a
+comment and in a `verify:` block, with the spelling to write.
+
+`examples/workloads/checking/checker_refusals.yaml` is the worked
+example.

@@ -27,6 +27,9 @@
 //!    #@ requires backend (needs a live service)
 //!    #@ session cwd            (sessions under the sandbox cwd — stick_session)
 //!    #@ again phases=probe     (a second invocation, session state preserved)
+//!    #@ case misspelled
+//!    #@   check fixtures/bad.yaml.txt   (check that file instead of running this one)
+//!    #@   expect-fail write `expect-fail`
 //!    ```
 //! 2. **A `verify:` YAML block** — also inert (the runtime ignores unknown
 //!    top-level keys). Three equivalent shapes:
@@ -46,6 +49,14 @@
 //! `expect` / `expect-fail` accept a single regex or a list of regexes. Each
 //! must match the run's combined stdout+stderr; `expect-fail` additionally
 //! requires a non-zero exit.
+//!
+//! A case with `check <path>` does not run the workload it is written in. It
+//! runs `nmbrs check` on the file at `<path>`, relative to the workload's
+//! directory, and its `expect` / `expect-fail` rules read what that printed.
+//! This is how an example shows what the checker itself refuses: the file
+//! that is refused is a fixture beside the example. A fixture is named with
+//! an extension other than `.yaml` / `.yml`, so a walk of the directory does
+//! not check it on its own account.
 
 use regex::Regex;
 use std::path::{Path, PathBuf};
@@ -60,11 +71,14 @@ const DIRECTIVE_KEYS: &[&str] = &[
     "run",
     "expect",
     "expect-fail",
-    "expect_fail",
+    "check",
     "requires",
     "timeout",
     "case",
 ];
+
+/// What is said of `expect_fail`, which is not the directive's name.
+const EXPECT_FAIL_SPELLING: &str = "`expect_fail` is not a directive; write `expect-fail`";
 
 /// One verification case: an invocation plus the regexes its output must match.
 pub struct VerifyCase {
@@ -85,6 +99,10 @@ pub struct VerifyCase {
     /// `sessions/` dir is wiped at case start so cases stay
     /// independent.
     pub session_cwd: bool,
+    /// `#@ check <path>` — the case runs `nmbrs check` on this file,
+    /// relative to the workload's directory, and not `nmbrs run` on the
+    /// workload. It takes no `run`, `again` or `session`.
+    pub check: Option<String>,
     pub expects: Vec<Regex>,
     pub expect_fails: Vec<Regex>,
     pub timeout: u64,
@@ -97,10 +115,43 @@ impl VerifyCase {
             run_args: Vec::new(),
             again: Vec::new(),
             session_cwd: false,
+            check: None,
             expects: Vec::new(),
             expect_fails: Vec::new(),
             timeout: DEFAULT_TIMEOUT_SECS,
         }
+    }
+}
+
+impl VerifyCase {
+    /// A `check` case names the file to check and nothing about a run:
+    /// `run`, `again` and `session` say how to run the workload the case
+    /// is written in, which a `check` case does not run.
+    fn check_is_alone(&self) -> Result<(), String> {
+        let Some(path) = &self.check else {
+            return Ok(());
+        };
+        if path.is_empty() {
+            return Err(format!(
+                "case '{}': `check` names no file; write `check <path>`, relative to this \
+                 workload's directory",
+                self.name
+            ));
+        }
+        let with = if !self.run_args.is_empty() {
+            "run"
+        } else if !self.again.is_empty() {
+            "again"
+        } else if self.session_cwd {
+            "session"
+        } else {
+            return Ok(());
+        };
+        Err(format!(
+            "case '{}': `check` and `{with}` are in one case; a `check` case runs \
+             `nmbrs check` on the file it names and does not run this workload",
+            self.name
+        ))
     }
 }
 
@@ -116,6 +167,9 @@ impl VerifyPlan {
     pub fn parse(src: &str) -> Result<VerifyPlan, String> {
         let mut plan = parse_directives(src)?;
         merge_verify_block(src, &mut plan)?;
+        for case in &plan.cases {
+            case.check_is_alone()?;
+        }
         Ok(plan)
     }
 
@@ -168,7 +222,9 @@ fn parse_directives(src: &str) -> Result<VerifyPlan, String> {
                 other => return Err(format!("unknown `#@ session {other}` (only `cwd`)")),
             },
             "expect" => case!().expects.push(compile(val)?),
-            "expect-fail" | "expect_fail" => case!().expect_fails.push(compile(val)?),
+            "check" => case!().check = Some(val.to_string()),
+            "expect-fail" => case!().expect_fails.push(compile(val)?),
+            "expect_fail" => return Err(EXPECT_FAIL_SPELLING.to_string()),
             "timeout" => {
                 case!().timeout = val.parse().map_err(|_| format!("bad timeout {val:?}"))?
             }
@@ -199,6 +255,9 @@ fn merge_verify_block(src: &str, plan: &mut VerifyPlan) -> Result<(), String> {
             }
         }
         serde_yaml::Value::Mapping(m) => {
+            if m.contains_key(serde_yaml::Value::from("expect_fail")) {
+                return Err(EXPECT_FAIL_SPELLING.to_string());
+            }
             let all_directives = m
                 .keys()
                 .all(|k| k.as_str().is_some_and(|s| DIRECTIVE_KEYS.contains(&s)));
@@ -240,10 +299,19 @@ fn case_from_map(
     if let Some(run) = get("run").and_then(|x| x.as_str()) {
         case.run_args = run.split_whitespace().map(String::from).collect();
     }
+    if let Some(path) = get("check") {
+        let path = path
+            .as_str()
+            .ok_or("verify: `check` takes the path of one file")?;
+        case.check = Some(path.to_string());
+    }
     for s in strings_of(get("expect")) {
         case.expects.push(compile(&s)?);
     }
-    for s in strings_of(get("expect-fail").or_else(|| get("expect_fail"))) {
+    if get("expect_fail").is_some() {
+        return Err(EXPECT_FAIL_SPELLING.to_string());
+    }
+    for s in strings_of(get("expect-fail")) {
         case.expect_fails.push(compile(&s)?);
     }
     if let Some(t) = get("timeout").and_then(|x| x.as_u64()) {
@@ -271,6 +339,28 @@ pub enum Outcome {
     Pass,
     Skip(String),
     Fail(String),
+}
+
+/// The file a `check <path>` case checks: `path` from the directory of the
+/// workload the case is written in. A workload that is not a file (a
+/// bundled catalog name) has no directory to look in.
+pub fn check_target(workload_ref: &str, path: &str) -> Result<PathBuf, String> {
+    let workload = Path::new(workload_ref);
+    let dir = workload
+        .is_file()
+        .then(|| workload.parent())
+        .flatten()
+        .ok_or_else(|| {
+            format!(
+                "`check {path}` is relative to its workload's directory, and \
+                 '{workload_ref}' is not a file"
+            )
+        })?;
+    let target = dir.join(path);
+    if !target.is_file() {
+        return Err(format!("`check {path}`: no file at {}", target.display()));
+    }
+    Ok(target)
 }
 
 /// Run one case via `<binary> run workload=… <args> --session-path …` (under
@@ -305,6 +395,12 @@ pub fn run_case(
         sandbox
     };
 
+    // A `check` case checks the file it names, found beside the workload.
+    let check_target = match &case.check {
+        None => None,
+        Some(path) => Some(check_target(workload_ref, path)?),
+    };
+
     // The deadline is enforced here rather than by wrapping in the
     // coreutils `timeout` program: that binary isn't a given on
     // macOS, and on Windows `timeout.exe` is the cmd.exe delay
@@ -313,11 +409,18 @@ pub fn run_case(
         use std::io::Read as _;
         use std::process::Stdio;
         let mut cmd = Command::new(binary);
-        cmd.arg("run")
-            .arg(format!("workload={workload_ref}"))
-            .args(args);
-        if !case.session_cwd {
-            cmd.arg("--session-path").arg(&session);
+        match &check_target {
+            Some(target) => {
+                cmd.arg("check").arg(target);
+            }
+            None => {
+                cmd.arg("run")
+                    .arg(format!("workload={workload_ref}"))
+                    .args(args);
+                if !case.session_cwd {
+                    cmd.arg("--session-path").arg(&session);
+                }
+            }
         }
         let mut child = cmd
             .current_dir(workdir)
@@ -917,6 +1020,82 @@ mod tests {
             assert_eq!(p.cases.len(), 1, "one case for: {src}");
             assert_eq!(p.cases[0].run_args, vec!["cycles=3"], "run for: {src}");
             assert_eq!(p.cases[0].expects.len(), 1, "expect for: {src}");
+        }
+    }
+
+    /// A `check` case is read from both surfaces, and is refused when
+    /// it also says how to run the workload or names no file.
+    #[test]
+    fn a_check_case_names_a_file_and_nothing_about_a_run() {
+        for src in [
+            "#@ case bad\n#@   check fixtures/bad.yaml.txt\n#@   expect-fail boom\n",
+            "verify:\n  bad: { check: fixtures/bad.yaml.txt, expect-fail: \"boom\" }\n",
+        ] {
+            let plan = VerifyPlan::parse(src).unwrap();
+            let case = &plan.cases[0];
+            assert_eq!(
+                case.check.as_deref(),
+                Some("fixtures/bad.yaml.txt"),
+                "{src}"
+            );
+            assert_eq!(case.expect_fails.len(), 1, "{src}");
+        }
+        for (src, says) in [
+            ("#@ check\n", "names no file"),
+            ("#@ check f.txt\n#@ run cycles=1\n", "`check` and `run`"),
+            ("#@ check f.txt\n#@ again cycles=1\n", "`check` and `again`"),
+            ("#@ check f.txt\n#@ session cwd\n", "`check` and `session`"),
+            (
+                "verify: { check: f.txt, run: cycles=1 }\n",
+                "`check` and `run`",
+            ),
+        ] {
+            let err = VerifyPlan::parse(src).map(|_| ()).unwrap_err();
+            assert!(err.contains(says), "{src}: {err}");
+        }
+    }
+
+    /// The file is looked for beside the workload, and a workload that is
+    /// not a file, or a path with nothing at it, says so.
+    #[test]
+    fn a_check_target_is_found_beside_its_workload() {
+        let dir = std::env::temp_dir().join(format!(
+            "nmbrs-check-target-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("fixtures")).unwrap();
+        let workload = dir.join("w.yaml");
+        std::fs::write(&workload, "ops: {}\n").unwrap();
+        std::fs::write(dir.join("fixtures/bad.yaml.txt"), "x\n").unwrap();
+        let workload_ref = workload.to_string_lossy();
+
+        assert_eq!(
+            check_target(&workload_ref, "fixtures/bad.yaml.txt").unwrap(),
+            dir.join("fixtures/bad.yaml.txt")
+        );
+        let missing = check_target(&workload_ref, "fixtures/none.txt").unwrap_err();
+        assert!(missing.contains("no file at"), "{missing}");
+        let catalog = check_target("some_catalog_name", "f.txt").unwrap_err();
+        assert!(catalog.contains("is not a file"), "{catalog}");
+    }
+
+    /// The directive has one spelling. The other is refused in each
+    /// form with the spelling to write, and is not run as an
+    /// expectation or taken for a case's name.
+    #[test]
+    fn expect_fail_with_an_underscore_is_refused() {
+        for src in [
+            "#@ expect_fail boom\n",
+            "verify: { run: cycles=3, expect_fail: \"boom\" }\n",
+            "verify:\n  - { case: a, expect_fail: \"boom\" }\n",
+            "verify:\n  a: { expect_fail: \"boom\" }\n",
+        ] {
+            let err = VerifyPlan::parse(src).map(|_| ()).unwrap_err();
+            assert!(err.contains("write `expect-fail`"), "{src}: {err}");
         }
     }
 
