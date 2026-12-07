@@ -229,6 +229,21 @@ diagnostics — call [`PolydatKernel::scope_coordinates`] and get
 the full path back without walking the scope tree themselves.
 The kernel is the source of truth.
 
+**The walker's copy.** That holds for a kernel on the interpreter
+engine. A scope built to a module runs on an engine that keeps no
+path: polydat's `Kernel::scope_coordinates` answers with none there,
+by its own contract. So the one walker carries the path itself, in
+`ExecCtx::coord_path`, outermost stratum first. It is set from the
+iteration step (`IterationStep::coord_path`, the parent's path and
+the tuple the step binds) when the walk enters an iteration and put
+back when it leaves, in the pre-map pass and the run alike. A
+phase's labels, its checkpoint identity, its outcome row, its
+activity name and the lifecycle readouts are all made from it
+(`canonical_phase_label`). Nothing in the walker reads a kernel's
+path, so what the plan declares for an activation and what the run
+records for it are the same string on either engine;
+`tests/sweep_identity.rs` holds that for both forms of a sweep.
+
 ### Classification rule
 
 The structural data model carries the rule:

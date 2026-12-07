@@ -1,0 +1,70 @@
+#!/usr/bin/env nmbrs
+# sweep_identity.yaml — each activation of a swept phase is its own
+# phase (SRD-18b, SRD-76, SRD-44).
+#
+# `prep` runs once for each `shard`. Each run is an activation with
+# its own identity, the phase's name and the iteration's coordinates:
+# `prep (shard=1)`, `prep (shard=2)`, `prep (shard=3)`. That identity
+# is what the session keeps an outcome under, what a checkpoint
+# records, and what a later run of the same session looks up to decide
+# whether the work is already done.
+#
+# The cases below run the workload, then run it again in the same
+# session (`stick_session: true`) asking only for `probe`:
+#
+#   - With nothing `prep` reads changed, each of its three activations
+#     is skipped by name and coordinates, on the strength of its own
+#     earlier outcome.
+#   - With `run_tag` changed, which `prep` reads, each activation runs
+#     again and the run says which param changed.
+#
+#   nmbrs run workload=sweep_identity.yaml
+#   nmbrs run workload=sweep_identity.yaml phases=probe probe_tag=y
+#   nmbrs replay --format=tree
+
+stick_session: true
+
+params:
+  run_tag: "a"
+  probe_tag: "x"
+
+scenarios:
+  default:
+    - prep
+    - probe
+
+phases:
+  prep:
+    for_each: "shard in 1, 2, 3"
+    checkpoint: idempotent
+    cycles: 1
+    concurrency: 1
+    bindings: |
+      const tag := "{run_tag}"
+    ops:
+      t:
+        stmt: "PREP shard={shard}"
+  probe:
+    cycles: 2
+    concurrency: 1
+    bindings: |
+      const ptag := "{probe_tag}"
+    ops:
+      t:
+        stmt: "PROBE_TICK"
+
+#@ case each_activation_is_skipped_on_its_own_outcome
+#@   session cwd
+#@   run
+#@   again phases=probe probe_tag=zzz
+#@   expect skipping phase 'prep' \[\(shard=1\)\]
+#@   expect skipping phase 'prep' \[\(shard=2\)\]
+#@   expect skipping phase 'prep' \[\(shard=3\)\]
+#@   expect 4 completed, 0 failed, 0 not run \(of 4 total\)
+#@ case a_param_the_sweep_reads_reruns_each_activation
+#@   session cwd
+#@   run
+#@   again phases=probe run_tag=bbb
+#@   expect param 'run_tag' changed
+#@   expect PREP shard=1
+#@   expect PREP shard=3

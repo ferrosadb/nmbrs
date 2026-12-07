@@ -192,8 +192,8 @@ pub struct ExecCtx {
     /// scheduler is feeding; end-of-phase final deltas route here.
     pub cadence_reporter: Arc<CadenceReporter>,
     /// The way for a phase to record the host's measures over itself,
-    /// present when the session's sampler was asked for them
-    /// (`sysmon_phases=on`, SRD-118 §11).
+    /// present when the session's sampler runs and was not told
+    /// `sysmon_phases=off` (SRD-118 §11).
     pub host_brackets: Option<crate::sysmon::brackets::PhaseBrackets>,
     /// Scheduler stop handle for delivering frames to reporters.
     pub stop_handle: Arc<nmbrs_metrics::scheduler::StopHandle>,
@@ -225,6 +225,14 @@ pub struct ExecCtx {
     /// `outer_manifest` / `outer_scope_values` (the legacy flat
     /// data flow that M3.4 retires for kernel-routed scopes).
     pub current_parent_kernel: Option<Arc<crate::scope_kernel::ScopeKernel>>,
+    /// The iteration coordinates this point of the walk is under,
+    /// outermost first: one stratum for each comprehension iteration
+    /// entered. It is what a phase's labels, its checkpoint identity and
+    /// its outcome row are made of. The walker keeps it beside the
+    /// kernel because a kernel's own `scope_coordinates()` is kept only
+    /// by the interpreter engine; a module-built kernel answers with
+    /// none.
+    pub coord_path: Vec<polydat::kernel::ScopeCoord>,
     /// Workload source text + path, kept for error diagnostics.
     /// Errors at the dispatch layer (for_each / do_while spec
     /// evaluation, interpolation failures) include the YAML
@@ -1135,18 +1143,7 @@ async fn run_scenario_body(
                 .get(dname.as_str())
                 .map(|p| p.ops.iter().map(|op| op.name.clone()).collect())
                 .unwrap_or_default();
-            let phase_labels = canonical_phase_label(
-                &ctx.current_parent_kernel
-                    .as_ref()
-                    .map(|k| {
-                        k.scope_coordinates()
-                            .iter()
-                            .rev()
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default(),
-            );
+            let phase_labels = canonical_phase_label(&ctx.coord_path.clone());
             let mut phase_path = ctx.scene_tree_path.clone();
             phase_path.push(crate::checkpoint::PathSegment::Phase(dname.clone()));
             let _ = push_phase_scene_node(
@@ -1556,17 +1553,7 @@ fn execute_node<'a>(
                     // common case; multi-clause joins them).
                     let var_label = iter_vars.join(", ");
                     let needle = spec.clone();
-                    let parent_coords = ctx
-                        .current_parent_kernel
-                        .as_ref()
-                        .map(|k| {
-                            k.scope_coordinates()
-                                .iter()
-                                .rev()
-                                .cloned()
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
+                    let parent_coords = ctx.coord_path.clone();
                     let optimize_block = ctx
                         .phases
                         .get(name.as_str())
@@ -1726,18 +1713,7 @@ fn execute_node<'a>(
                     // the canonical leaf-first scope-coord path so
                     // run_phase's later `set_phase_running(name,
                     // &phase_labels, ..)` find_phase lookup matches.
-                    let phase_labels = canonical_phase_label(
-                        &ctx.current_parent_kernel
-                            .as_ref()
-                            .map(|k| {
-                                k.scope_coordinates()
-                                    .iter()
-                                    .rev()
-                                    .cloned()
-                                    .collect::<Vec<_>>()
-                            })
-                            .unwrap_or_default(),
-                    );
+                    let phase_labels = canonical_phase_label(&ctx.coord_path.clone());
                     let mut phase_path = ctx.scene_tree_path.clone();
                     phase_path.push(PathSegment::Phase(name.clone()));
                     // Clone `phase_labels` before moving it into
@@ -1978,17 +1954,7 @@ fn execute_node<'a>(
                     .into_iter()
                     .map(String::from)
                     .collect();
-                let parent_coords = ctx
-                    .current_parent_kernel
-                    .as_ref()
-                    .map(|k| {
-                        k.scope_coordinates()
-                            .iter()
-                            .rev()
-                            .cloned()
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default();
+                let parent_coords = ctx.coord_path.clone();
                 // Algebra-native dispatch: one path for every
                 // shape (Cartesian / Union / Zip / Filter /
                 // Order). The runtime evaluator handles the
@@ -3679,11 +3645,7 @@ fn fire_scope_lifecycle(
 ) {
     let depth_indent = " ".repeat(depth.saturating_sub(1));
     let display_labels: String = {
-        let parent_coords: Vec<_> = ctx
-            .current_parent_kernel
-            .as_ref()
-            .map(|k| k.scope_coordinates().iter().rev().cloned().collect())
-            .unwrap_or_default();
+        let parent_coords: Vec<_> = ctx.coord_path.clone();
         polydat::kernel::format_scope_coordinate_path(&parent_coords)
     };
     let scope_ctx = crate::readout_context::LifecycleContext {
@@ -3831,10 +3793,9 @@ async fn run_do_loop(
         if let Some(c) = counter {
             iter_coords.insert(c.to_string(), serde_json::Value::from(counter_value));
         }
-        let path: Vec<std::collections::BTreeMap<String, serde_json::Value>> = arc_loop
-            .scope_coordinates()
+        let path: Vec<std::collections::BTreeMap<String, serde_json::Value>> = ctx
+            .coord_path
             .iter()
-            .rev()
             .filter(|c| !c.is_empty())
             .map(coord_to_btree)
             .collect();
@@ -3900,6 +3861,7 @@ async fn run_one_iteration(
 ) -> crate::phase_outcome::Outcome {
     let prior_parent = ctx.current_parent_kernel.take();
     ctx.current_parent_kernel = Some(step.bound_kernel.clone());
+    let prior_coords = std::mem::replace(&mut ctx.coord_path, step.coord_path.clone());
     for (var, value) in &step.bindings {
         ctx.push_label(var, &value.to_display_string());
     }
@@ -3927,11 +3889,7 @@ async fn run_one_iteration(
         .collect::<Vec<_>>()
         .join(", ");
     let display_labels: String = {
-        let parent_coords: Vec<_> = ctx
-            .current_parent_kernel
-            .as_ref()
-            .map(|k| k.scope_coordinates().iter().rev().cloned().collect())
-            .unwrap_or_default();
+        let parent_coords: Vec<_> = ctx.coord_path.clone();
         polydat::kernel::format_scope_coordinate_path(&parent_coords)
     };
     let depth_indent = " ".repeat(depth.saturating_sub(1));
@@ -4016,6 +3974,7 @@ async fn run_one_iteration(
         ctx.pop_label();
     }
     ctx.current_parent_kernel = prior_parent;
+    ctx.coord_path = prior_coords;
     res
 }
 
@@ -4295,10 +4254,7 @@ async fn run_phase_inner(
     // thing to do is mark it Completed in the scene tree and
     // return. Mismatches and ReRun fall through to the normal
     // path; CursorResume is wired in Tier 2.
-    let early_phase_labels = match ctx.current_parent_kernel.as_ref() {
-        Some(parent) => format_scope_coordinate_path(parent.scope_coordinates()),
-        None => String::new(),
-    };
+    let early_phase_labels = canonical_phase_label(&ctx.coord_path);
     let early_identity = phase_identity_for(phase_name, &early_phase_labels);
     match ctx.resume_plan.action_for(&early_identity) {
         crate::checkpoint::ResumeAction::Skip if ctx.refine_plan.is_some() => {
@@ -5369,10 +5325,7 @@ async fn run_phase_inner(
     // Empty strata (scenario lists, no-coord phases) are
     // skipped. With no parent kernel (root-scope phase) the
     // label is empty.
-    let phase_labels = match ctx.current_parent_kernel.as_ref() {
-        Some(parent) => format_scope_coordinate_path(parent.scope_coordinates()),
-        None => String::new(),
-    };
+    let phase_labels = canonical_phase_label(&ctx.coord_path);
     let stanza_len = op_sequence.stanza_length();
     // `phase_starting` moved below the source-factory + progress-
     // extent computation so the cycle count we report is the same
@@ -5381,7 +5334,7 @@ async fn run_phase_inner(
 
     // Activity name carries only the **leaf** scope's iter
     // coords — the innermost stratum from
-    // `parent_kernel.scope_coordinates()[0]`. The full path
+    // the last stratum of `ctx.coord_path`. The full path
     // (`(k=10), (table=…), (profile=…)`) is what
     // `phase_labels` carries for diagnostic / identity uses;
     // surfacing the leaf only on the inline status line keeps
@@ -5392,9 +5345,8 @@ async fn run_phase_inner(
     // are visible via the TUI's tree / pre-map plan.
     let activity_name = {
         let leaf_label = ctx
-            .current_parent_kernel
-            .as_ref()
-            .and_then(|k| k.scope_coordinates().first())
+            .coord_path
+            .last()
             .filter(|c| !c.is_empty())
             .map(|c| {
                 c.vars
@@ -5674,11 +5626,7 @@ async fn run_phase_inner(
     // explicitly.
     {
         let display_labels: String = {
-            let parent_coords: Vec<_> = ctx
-                .current_parent_kernel
-                .as_ref()
-                .map(|k| k.scope_coordinates().iter().rev().cloned().collect())
-                .unwrap_or_default();
+            let parent_coords: Vec<_> = ctx.coord_path.clone();
             polydat::kernel::format_scope_coordinate_path(&parent_coords)
         };
         let depth_indent = crate::scene_tree::running_phase_indent();
@@ -5748,38 +5696,6 @@ async fn run_phase_inner(
     if let Some(writer) = ctx.checkpoint_writer.clone() {
         let identity = phase_identity_for(phase_name, &phase_labels);
         writer.update_phase_hash(&identity, phase_hash_bytes, params_consumed_json.clone());
-
-        // Wholesale metrics-purge (SRD-44): on resume, before a
-        // phase re-runs, delete every sample_value row from the
-        // prior invocation that carries this phase's label set.
-        // No-op for fresh runs (is_resume = false) and for
-        // freshly-declared phases that never executed before.
-        if ctx.resume_plan.is_resume {
-            ctx.push_label("phase", phase_name);
-            let labels_for_purge = ctx.labels();
-            ctx.pop_label();
-            let mut guard = ctx
-                .sqlite_reporter
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some(reporter) = guard.as_mut() {
-                let n = reporter.purge_samples_with_labels(&labels_for_purge);
-                if n > 0 {
-                    crate::diag!(
-                        crate::observer::LogLevel::Info,
-                        "resume: purged {n} prior sample rows for phase '{phase_name}'"
-                    );
-                }
-            }
-        }
-
-        writer.phase_started(&identity);
-        if let Err(e) = writer.flush() {
-            crate::diag!(
-                crate::observer::LogLevel::Warn,
-                "checkpoint flush at phase '{phase_name}' start: {e}"
-            );
-        }
     }
 
     // SRD-77 `--scope=changed` skip-gate: now that the
@@ -5825,8 +5741,12 @@ async fn run_phase_inner(
                     t.set_phase_running_at(scene_node_id, 0);
                     t.set_phase_completed_at(scene_node_id, 0.0);
                 });
-                ctx.observer
-                    .phase_starting(scene_node_id, phase_name, &phase_labels, 0, 0, 0);
+                // The observer was told this phase started above, before
+                // the gate. Telling it again made a display that keeps
+                // its own tree look for a second pending node of the
+                // name: it started a sibling activation's node, and for
+                // the last activation, with none left, added one that
+                // never finished.
                 ctx.observer
                     .phase_completed(scene_node_id, phase_name, &phase_labels, 0.0);
                 crate::phase_end_triggers::fire_phase_completed(phase_name, &phase_labels, 0.0);
@@ -5844,6 +5764,48 @@ async fn run_phase_inner(
                      [{phase_labels}] — {blocker}"
                 );
             }
+        }
+    }
+
+    // The phase runs: the refine gate above did not skip it. Only now
+    // is it marked started in the checkpoint and are its prior samples
+    // purged. A phase the gate skips keeps its prior completed entry
+    // and its samples; marking it started first left it `Running` at
+    // the end of a clean run, which advised resuming a session that
+    // had nothing left to do.
+    if let Some(writer) = ctx.checkpoint_writer.clone() {
+        let identity = phase_identity_for(phase_name, &phase_labels);
+
+        // Wholesale metrics-purge (SRD-44): on resume, before a
+        // phase re-runs, delete every sample_value row from the
+        // prior invocation that carries this phase's label set.
+        // No-op for fresh runs (is_resume = false) and for
+        // freshly-declared phases that never executed before.
+        if ctx.resume_plan.is_resume {
+            ctx.push_label("phase", phase_name);
+            let labels_for_purge = ctx.labels();
+            ctx.pop_label();
+            let mut guard = ctx
+                .sqlite_reporter
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(reporter) = guard.as_mut() {
+                let n = reporter.purge_samples_with_labels(&labels_for_purge);
+                if n > 0 {
+                    crate::diag!(
+                        crate::observer::LogLevel::Info,
+                        "resume: purged {n} prior sample rows for phase '{phase_name}'"
+                    );
+                }
+            }
+        }
+
+        writer.phase_started(&identity);
+        if let Err(e) = writer.flush() {
+            crate::diag!(
+                crate::observer::LogLevel::Warn,
+                "checkpoint flush at phase '{phase_name}' start: {e}"
+            );
         }
     }
 
@@ -6033,11 +5995,7 @@ async fn run_phase_inner(
         // the per-phase header format the terminal observer used
         // to emit on phase-start.
         phase_labels: {
-            let parent_coords: Vec<_> = ctx
-                .current_parent_kernel
-                .as_ref()
-                .map(|k| k.scope_coordinates().iter().rev().cloned().collect())
-                .unwrap_or_default();
+            let parent_coords: Vec<_> = ctx.coord_path.clone();
             polydat::kernel::format_scope_coordinate_path(&parent_coords)
         },
         phase_seq: crate::scene_tree::current().and_then(|t| {

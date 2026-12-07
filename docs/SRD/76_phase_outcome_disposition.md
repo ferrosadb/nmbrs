@@ -411,6 +411,14 @@ CREATE TABLE phase_errors (
 );
 ```
 
+`phase_labels` is the activation's coordinate path as the walker
+carries it ([SRD-18b](18b_scenario_tree_and_scheduler.md) §"The
+walker's copy"): `(n=2)` for the second iteration of a sweep over
+`n`, empty for a phase under no iteration. Each activation of a
+swept phase therefore has its own row, and `refine`'s skip set and
+`nmbrs replay` see them one by one
+(`crates/nmbrs-runtime/src/executor.rs`, `ExecCtx::coord_path`).
+
 The reporter writes both rows in a single
 transaction at phase end — atomic. Insert-or-replace
 on `phase_outcomes` (same phase identity = same row;

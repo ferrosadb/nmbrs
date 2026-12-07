@@ -128,6 +128,16 @@ fn coverage_figure(out: &str, truth: &str, label: &str) -> f64 {
         .unwrap_or_else(|| panic!("no number after `{label}` in: {line}"))
 }
 
+/// How many activations of `phase` the run reports finished: a line
+/// that holds `[phase]` and ends `100%`. An activation under a sweep
+/// has its coordinates between the two (`[load] (table=t) 100%`).
+fn finished(out: &str, phase: &str) -> usize {
+    let tag = format!("[{phase}]");
+    out.lines()
+        .filter(|line| line.contains(&tag) && line.trim_end().ends_with("100%"))
+        .count()
+}
+
 /// The CQL implementation covers every slot of the blueprint, and the
 /// fragment needs are met by wires the blueprint itself makes.
 #[test]
@@ -207,7 +217,7 @@ fn a_ceiling_below_min_attainable_stops_before_the_load() {
     assert!(out.contains("ceiling_reaches_min_attainable"), "{out}");
     for phase in ["teardown", "load", "filtered_probe"] {
         assert!(
-            !out.contains(&format!("[{phase}] 100%")),
+            finished(&out, phase) == 0,
             "{phase} ran after the refusal:\n{out}"
         );
     }
@@ -235,7 +245,7 @@ fn the_default_scenario_walks_every_phase() {
         );
         assert!(ok, "{profile}: the default scenario failed:\n{out}");
         assert_eq!(
-            out.matches("[create_metadata_index] 100%").count(),
+            finished(&out, "create_metadata_index"),
             fields,
             "{profile}: one index pass per constrained field:\n{out}"
         );
@@ -249,7 +259,7 @@ fn the_default_scenario_walks_every_phase() {
             "filtered_probe",
         ] {
             assert_eq!(
-                out.matches(&format!("[{phase}] 100%")).count(),
+                finished(&out, phase),
                 1,
                 "{profile}: `{phase}` did not complete once:\n{out}"
             );
@@ -267,11 +277,7 @@ fn the_postfiltered_and_unfiltered_scenarios_walk_their_probes() {
     ] {
         let (ok, out) = sandbox.run(scenario, "default", &["dryrun=silent"]);
         assert!(ok, "{scenario} failed:\n{out}");
-        assert_eq!(
-            out.matches(&format!("[{probe}] 100%")).count(),
-            1,
-            "{scenario}:\n{out}"
-        );
+        assert_eq!(finished(&out, probe), 1, "{scenario}:\n{out}");
     }
 }
 
@@ -304,9 +310,5 @@ fn the_stratified_scenario_places_the_probe_by_form_family_and_band() {
         &["min_attainable=0", "dryrun=silent"],
     );
     assert!(ok, "stratified failed:\n{out}");
-    assert_eq!(
-        out.matches("[stratified_probe] 100%").count(),
-        1,
-        "stratified:\n{out}"
-    );
+    assert_eq!(finished(&out, "stratified_probe"), 1, "stratified:\n{out}");
 }

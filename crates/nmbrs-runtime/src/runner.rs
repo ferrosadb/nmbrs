@@ -3681,6 +3681,7 @@ async fn run_execution(
             current_parent_kernel: scope_tree.nodes[scope_tree.workload_root_idx()]
                 .cached_kernel
                 .get()
+            coord_path: Vec::new(),
                 .cloned(),
             workload_source: workload_file.as_ref().and_then(|path| {
                 workload_source_text.as_ref().map(|text| {

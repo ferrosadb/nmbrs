@@ -372,6 +372,16 @@ impl Drop for Home {
     }
 }
 
+/// How many activations of `phase` the run reports finished: a line
+/// that holds `[phase]` and ends `100%`. An activation under a sweep
+/// has its coordinates between the two (`[load] (table=t) 100%`).
+fn finished(out: &str, phase: &str) -> usize {
+    let tag = format!("[{phase}]");
+    out.lines()
+        .filter(|line| line.contains(&tag) && line.trim_end().ends_with("100%"))
+        .count()
+}
+
 /// The inventory lists every profile with its facets, then summarises
 /// the default profile and each label profile from the catalog.
 #[test]
@@ -422,7 +432,7 @@ fn the_recall_audit_scenario_walks_both_layouts() {
         assert!(ok, "{layout:?}: recall_audit failed:\n{out}");
         for probe in ["oracle_probe", "filtered_audit_probe"] {
             assert_eq!(
-                out.matches(&format!("[{probe}] 100%")).count(),
+                finished(&out, probe),
                 labels().len(),
                 "{layout:?}: `{probe}` did not complete once per label:\n{out}"
             );
