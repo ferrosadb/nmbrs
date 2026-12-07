@@ -110,6 +110,59 @@ fn the_sampler_records_its_new_categories() {
     assert!(!ram.contains("sysmon_ram_util{"), "{ram}");
 }
 
+/// Every series of the sampler keeps every stored window, however many
+/// series there are: a tick closes a window for each at once, and none
+/// is dropped for being past a delivery capacity (SRD-42). The interval
+/// is written with a unit.
+#[cfg(target_os = "linux")]
+#[test]
+fn every_series_of_the_sampler_keeps_every_window() {
+    let dir = sandbox("windows");
+    let workload = BRIEF.replace("cycles: 40", "cycles: 70");
+    let (printed, ok) = run(
+        &dir,
+        &workload,
+        &["sysmon=cpu,io,net,proc", "sysmon_interval=250ms"],
+    );
+    assert!(ok, "{printed}");
+    assert!(printed.contains("every 250ms"), "{printed}");
+
+    let conn = rusqlite::Connection::open(dir.join("sessions/s/metrics.db")).expect("open store");
+    let mut stmt = conn
+        .prepare(
+            "SELECT name.value, sv.instance_id, COUNT(*) \
+             FROM sample_value sv \
+             JOIN instance_label name \
+               ON name.instance_id = sv.instance_id AND name.key = '__name__' \
+             WHERE name.value IN ('sysmon_cpu_util', 'sysmon_net_rx_bytes_per_s', \
+                                  'sysmon_io_read_bytes_per_s', 'sysmon_proc_rss_bytes') \
+             GROUP BY 1, 2",
+        )
+        .expect("prepare");
+    let series: Vec<(String, i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .expect("query")
+        .map(|r| r.expect("row"))
+        .collect();
+    // More series than the default delivery capacity of eight, or the
+    // test would not tell a dropped window from a kept one.
+    assert!(series.len() > 8, "{series:?}");
+    let windows = series
+        .iter()
+        .find(|(name, _, _)| name == "sysmon_cpu_util")
+        .map(|(_, _, n)| *n)
+        .expect("cpu series");
+    assert!(windows >= 3, "{series:?}");
+    // A subject's first rate needs two readings, so its series may
+    // begin one window after the CPU's; after that it has every one.
+    for (name, id, n) in &series {
+        assert!(
+            *n >= windows - 1,
+            "{name} (instance {id}) has {n} of {windows} windows: {series:?}"
+        );
+    }
+}
+
 /// A workload turns the sampler on with `params:`, which is what the
 /// params' names must allow.
 #[cfg(target_os = "linux")]
@@ -279,4 +332,35 @@ fn an_unknown_host_field_is_refused_by_name() {
     let (printed, ok) = run(&dir, workload, &[]);
     assert!(!ok, "the workload ran:\n{printed}");
     assert!(printed.contains("depth"), "{printed}");
+}
+
+/// Off Linux the sampler has nothing to read (SRD-118 §1). A category
+/// asked for by name is refused before the run with what to do; `any`
+/// says what it left out and the run goes on; and a host op's `read:`
+/// is refused with the same reason.
+#[cfg(not(target_os = "linux"))]
+#[test]
+fn off_linux_the_sampler_is_refused_by_name_and_skipped_under_any() {
+    let dir = sandbox("off-linux-named");
+    let (printed, ok) = run(&dir, BRIEF, &["sysmon=cpu"]);
+    assert!(!ok, "the workload ran:\n{printed}");
+    assert!(
+        printed.contains("available on Linux only; run without `sysmon=`"),
+        "{printed}"
+    );
+
+    let dir = sandbox("off-linux-any");
+    let (printed, ok) = run(&dir, BRIEF, &["sysmon=any"]);
+    assert!(ok, "{printed}");
+    let log = std::fs::read_to_string(dir.join("sessions/s/session.log")).expect("session log");
+    assert!(log.contains("available on Linux only"), "{log}");
+
+    let dir = sandbox("off-linux-read");
+    let workload = "scenarios:\n  default: [a]\nphases:\n  a:\n    cycles: 1\n    ops:\n      m:\n        adapter: host\n        read: [cpu]\n";
+    let (printed, ok) = run(&dir, workload, &[]);
+    assert!(!ok, "the workload ran:\n{printed}");
+    assert!(
+        printed.contains("`read:` names cpu, but") && printed.contains("available on Linux only"),
+        "{printed}"
+    );
 }

@@ -163,6 +163,21 @@ mod tests {
         assert_eq!(all, Categories::ALL);
     }
 
+    /// Off Linux no category is there, and each says the one reason
+    /// (SRD-118 §1).
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn no_category_is_available_off_linux() {
+        assert!(!platform_supported());
+        for name in CATEGORY_NAMES {
+            let reason = unavailable(name).unwrap_or_else(|| panic!("{name} is available"));
+            assert!(
+                reason.contains("available on Linux only"),
+                "{name}: {reason}"
+            );
+        }
+    }
+
     /// The categories that read only /proc are there on any Linux.
     #[cfg(target_os = "linux")]
     #[test]

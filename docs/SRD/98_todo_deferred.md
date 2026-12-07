@@ -206,25 +206,27 @@ written in the field itself, escaped, and not passed through a param.
 The CQL map case (`{'class': …}` in a param) is unaffected: a brace
 before a quote is literal to every reader.
 
-## `phase_outcomes` keeps one row for a swept phase
+## Five readers of a time, each with its own forms
 
-Found 2026-12-04 while reading a host series over each activation of
-a phase ([SRD-118](118_host_measurement.md) §5.1, §7).
+Found 2026-12-07 while giving `sysmon_interval` units
+([SRD-118](118_host_measurement.md) §2).
 
-- **What is wrong:** the table's key is `(session, exec_id,
-  phase_name, phase_labels)` and the rows are written with an empty
-  `phase_labels`, so each activation of a swept phase replaces the row
-  of the one before. A session of twelve activations over four phase
-  names was left with four rows, each holding one activation's start,
-  end and status.
-- **Shape of the fix:** write the activation's labels (the sweep's
-  coordinates) into `phase_labels`, as the key already expects
-  ([SRD-76](76_phase_outcome_disposition.md)), and check what reads the table by
-  name alone (`nmbrs replay`, `refine`'s skip validity) against several
-  rows per name.
-- **Why it can wait:** nothing reads an activation's time from this
-  table. Reports and the per-phase reading of SRD-118 take it from the
-  activation's own `result_success` samples, which are kept per
-  activation.
-- **Trigger:** any feature that needs a swept phase's outcomes one by
-  one from the store, or a report of statuses per iteration.
+- **What is wrong:** a time written by a user is read by five
+  functions that do not agree. `nmbrs-runtime::session::parse_duration`
+  takes whole numbers with `s`/`m`/`h`/`d`/`w` and no `ms`;
+  `nmbrs-metrics::cadence::parse_duration` takes whole numbers with
+  `ms`/`s`/`m`/`h`; `nmbrs-adapter-logfile::units::parse_duration`
+  takes fractions and refuses a bare number; the metricsql evaluator
+  and `nmbrs metrics query` each read a range their own way; and
+  `sysmon_interval` takes a fraction with `ms`/`s`/`m`. A bare number
+  is seconds wherever it is accepted, and that is the only thing they
+  share.
+- **Shape of the fix:** one reader in a crate all of them can depend
+  on (fractions, `ms` through `w`, a bare number as seconds unless the
+  caller says a unit is required), returning an error that names the
+  forms. Each site keeps its own bounds (positive, zero allowed).
+  MetricsQL's range syntax is that language's and stays with it.
+- **Why it can wait:** each site is consistent with its own
+  documentation; the cost is a user finding that `500ms` or `1.5s`
+  works for one param and not for another.
+- **Trigger:** the next param or option that takes a time.

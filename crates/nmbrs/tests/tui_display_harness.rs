@@ -177,6 +177,23 @@ async fn sysmon_detail_line_renders_under_the_active_phase() {
             .any(|c| ('\u{2801}'..='\u{28FF}').contains(&c)),
         "at least one non-empty braille meter cell must render:\n{screen}"
     );
+    // Without the pressure category there is no stall meter or text.
+    assert!(!screen.contains('⧖'), "{screen}");
+
+    // With it, the strip gains the meter and the body names the
+    // resource most waited on.
+    cmd(&stepper, "sysmon 0.97 0.34 0.89 0.41 0.93 0.27");
+    let screen = settled_screen(
+        &mut stepper,
+        "pressure rendered in the sysmon rows",
+        |s| s.contains("\u{29D6} stall io 27%"),
+        Duration::from_secs(5),
+    )
+    .await;
+    assert!(
+        screen.matches('⧖').count() >= 2,
+        "the strip and the body each carry the stall glyph:\n{screen}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

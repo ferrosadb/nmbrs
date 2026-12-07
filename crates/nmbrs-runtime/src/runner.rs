@@ -690,22 +690,25 @@ fn build_session_metrics(
     // reporter was constructed successfully. Operators don't need
     // to opt in with any extra param — every run produces a
     // `metrics.db` in its session directory by default.
-    let sqlite_cadence = cadence_tree.align_to_declared(std::time::Duration::from_secs(30));
-    if let (Some(cadence), Ok(guard)) = (sqlite_cadence, sqlite_reporter.lock())
-        && guard.is_some()
-    {
-        drop(guard);
-        let sqlite_for_sub = sqlite_reporter.clone();
-        match cadence_reporter.subscribe(
-            cadence,
-            Box::new(MutexReporter(sqlite_for_sub)),
-            nmbrs_metrics::cadence_reporter::SubscriptionOpts::default(),
+    // The host sampler's own families are kept at the declared cadence
+    // nearest above its interval instead (SRD-118 §5.1), so a session's
+    // host series can be read over a phase shorter than 30 s. A sampler
+    // param that does not parse is reported where the sampler starts.
+    let sampler_interval = crate::sysmon_params::read(params)
+        .ok()
+        .flatten()
+        .map(|(_, config)| config.interval);
+    if sqlite_reporter.lock().is_ok_and(|guard| guard.is_some()) {
+        match crate::store_cadence::subscribe(
+            &cadence_reporter,
+            &cadence_tree,
+            sampler_interval,
+            MutexReporter(sqlite_reporter.clone()),
         ) {
-            Ok(_) => {
+            Ok(kept) => {
                 crate::diag!(
                     crate::observer::LogLevel::Info,
-                    "metrics: SQLite writes every {:?} (WAL mode)",
-                    cadence
+                    "metrics: SQLite writes {kept} (WAL mode)"
                 );
             }
             Err(e) => {
@@ -783,28 +786,24 @@ fn build_session_metrics(
                 // Same cadence as the database, deliberately: the log is an
                 // alternative READ of what the db holds, so matching granularity
                 // is what makes the two comparable.
-                if let Some(cadence) =
-                    cadence_tree.align_to_declared(std::time::Duration::from_secs(30))
-                {
-                    match cadence_reporter.subscribe(
-                        cadence,
-                        Box::new(reporter),
-                        nmbrs_metrics::cadence_reporter::SubscriptionOpts::default(),
-                    ) {
-                        Ok(_) => {
-                            crate::diag!(
-                                crate::observer::LogLevel::Info,
-                                "metrics: JSONL log every {:?} -> {} (session db unaffected)",
-                                cadence,
-                                log_path.display()
-                            );
-                        }
-                        Err(e) => {
-                            crate::diag!(
-                                crate::observer::LogLevel::Warn,
-                                "metrics: metrics log subscribe failed: {e}"
-                            );
-                        }
+                match crate::store_cadence::subscribe(
+                    &cadence_reporter,
+                    &cadence_tree,
+                    sampler_interval,
+                    crate::store_cadence::Shared::new(reporter),
+                ) {
+                    Ok(kept) => {
+                        crate::diag!(
+                            crate::observer::LogLevel::Info,
+                            "metrics: JSONL log {kept} -> {} (session db unaffected)",
+                            log_path.display()
+                        );
+                    }
+                    Err(e) => {
+                        crate::diag!(
+                            crate::observer::LogLevel::Warn,
+                            "metrics: metrics log subscribe failed: {e}"
+                        );
                     }
                 }
             }
@@ -3681,8 +3680,8 @@ async fn run_execution(
             current_parent_kernel: scope_tree.nodes[scope_tree.workload_root_idx()]
                 .cached_kernel
                 .get()
-            coord_path: Vec::new(),
                 .cloned(),
+            coord_path: Vec::new(),
             workload_source: workload_file.as_ref().and_then(|path| {
                 workload_source_text.as_ref().map(|text| {
                     std::sync::Arc::new(crate::executor::WorkloadSource {
@@ -4529,6 +4528,7 @@ pub async fn run_activity_simple(
 ///
 /// Allows the SQLite reporter to be registered on the scheduler while
 /// also being accessible for summary queries after the scheduler stops.
+#[derive(Clone)]
 struct MutexReporter(
     std::sync::Arc<std::sync::Mutex<Option<nmbrs_metrics::reporters::sqlite::SqliteReporter>>>,
 );

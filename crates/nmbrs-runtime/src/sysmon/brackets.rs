@@ -3,7 +3,7 @@
 
 //! A phase's own host series (SRD-118 §11).
 //!
-//! With `sysmon_phases=on` the sampler brackets each phase: it reads
+//! Unless `sysmon_phases=off`, the sampler brackets each phase: it reads
 //! the host when the phase starts and when it ends, and at every
 //! sample in between. When the phase ends, the measures over exactly
 //! that stretch are handed back, and the executor writes them into the
@@ -57,7 +57,8 @@ pub(super) enum Cmd {
 pub struct Bracket(u64);
 
 /// The way to the sampler's task, for a phase that is starting or
-/// ending. Present in a session only when `sysmon_phases=on`.
+/// ending. Present in a session whose sampler runs, unless
+/// `sysmon_phases=off`.
 #[derive(Clone)]
 pub struct PhaseBrackets {
     tx: mpsc::UnboundedSender<Cmd>,

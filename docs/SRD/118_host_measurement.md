@@ -53,11 +53,11 @@ name is one a param can have ([SRD-21](21_parameters.md)).
 | Param | Default | Meaning |
 |-------|---------|---------|
 | `sysmon` | off | `all`, `any`, or a comma list of categories (§3) |
-| `sysmon_interval` | `5` | seconds between samples; a fraction is accepted |
+| `sysmon_interval` | `5` | the time between samples: a number, whole or fractional, with `ms`, `s` or `m` after it (`0.5`, `500ms`, `1m`); a bare number is seconds |
 | `sysmon_membw_gbps` | none | the host's peak memory bandwidth in GB/s; required by `rambw` |
 | `sysmon_procs` | none | processes to watch besides nmbrs: `name:pid` or `name:/path/to/pidfile`, comma separated |
 | `sysmon_cgroups` | none | control groups to watch: `name:path`, comma separated (§3.9) |
-| `sysmon_phases` | `off` | `on`: each phase also records the host's measures over itself, in `phase_sysmon_…` families under its own labels (§11) |
+| `sysmon_phases` | `on` | each phase also records the host's measures over itself, in `phase_sysmon_…` families under its own labels (§11); `off` records the session's families alone |
 
 - `sysmon=all` enables every category and requires every one.
 - `sysmon=any` enables every category this host supports and logs one
@@ -74,9 +74,27 @@ name is one a param can have ([SRD-21](21_parameters.md)).
   2026-12-04. A hyphenated name cannot be a workload param, so they
   were renamed, and the old spelling is refused with the new name.
 
-The sampler reads `/proc`, so it runs on Linux only. On another host a
-named category is refused, and `sysmon=any` logs that nothing can be
-sampled and the session runs without it.
+**Linux only, by decision.** Every reading comes from `/proc` and
+`/sys`, and host measurement is offered on Linux alone. The hosts
+nmbrs measures are Linux servers; another platform's figures would
+come from different kernel accounting under the same family names
+and would not be comparable. On another host:
+
+- a category asked for by name is refused before the run, with the
+  reason and the instruction to run without `sysmon=`;
+- `sysmon=any` logs that nothing can be sampled and the session runs
+  without it, so a workload that carries `sysmon: any` in its
+  `params:` runs anywhere;
+- a host op's `read:` is refused with the same reason (§6.6); `dir:`
+  reads the filesystem and works everywhere.
+
+`nmbrs-host::category::platform_supported` is the one place that
+says so. The Linux behavior is tested on Linux, and the three
+refusals above by tests compiled only off it
+(`tests/host_measurement.rs`, `nmbrs-host::category`). The release
+gate runs on Linux and the macOS job only builds the binary, so
+those tests run when someone runs `cargo test` on such a host and
+not in CI.
 
 ## 3. Categories
 
@@ -240,9 +258,15 @@ After the run, `nmbrs metrics query sysmon_cpu_util` and a report
 value a host measure had when a phase ended is the series' value at
 the phase's end time ([SRD-92](92_readout_layout_contract.md)).
 
-Each window is also handed to the display observer, which shows the
-five original categories in its status strip. The categories added
-here are recorded and not yet displayed.
+Each window is also handed to the display observer. Its status strip
+is a row of meters, each a share between nothing and all, so it holds
+the categories that are shares: the five original ones and `pressure`,
+whose meter is the greatest of the three resources' stalled shares.
+The detail line beside the strip names every subject: the busiest
+device, core and filesystem, the resource most waited on, and then
+the amounts that have no meter, which are the busiest interface's
+throughput and each watched process's and control group's CPU and
+memory (three of each by name, the rest counted).
 
 ### 5.1 Over a phase: `phase_samples`
 
@@ -305,11 +329,20 @@ The rules:
 - The matcher is answered from a session's store. A read of the live
   run (`metric(…)` in a `stop_when:`) refuses it: the frames of a
   phase still running are not yet written.
-- The resolution in time is the store's, not the sampler's. The store
-  writes a session's series every 30 seconds and once more when the
-  session ends. A phase of minutes is read from several samples; a
-  phase shorter than 30 seconds from the one that covers it, which
-  `overlapping`, `nearest` and `closing` find and `within` does not.
+- The resolution in time is the store's. The store keeps the
+  sampler's families at the declared cadence nearest above
+  `sysmon_interval`, and writes them once more when the session ends:
+  with the default cadences, every 10 seconds at the default interval
+  of 5, and every second at an interval of a second or less. Every
+  other family is kept at the store's own 30 seconds
+  ([SRD-42](42_windowed_metrics.md)). The sampler's families and the
+  rest go to the store as two subscriptions of the one reporter at the
+  two cadences, each handed its own families
+  (`nmbrs-runtime::store_cadence`), and the metrics log is kept the
+  same way. A phase shorter than a stored window is read from the
+  window that covers it, which `overlapping`, `nearest` and `closing`
+  find and `within` does not; set `sysmon_interval` under the length
+  of the shortest phase that is to be read `within`.
 - Nothing the sampler read is lost to that. A stored sample's value is
   the last reading of its window, and beside it are the least, the
   greatest and the mean of every reading in the window
@@ -321,7 +354,7 @@ The rules:
   ```
 
   A peak between two stored samples is in `F_max`. What a sample
-  cannot say is when in its 30 seconds the peak was, so for a phase
+  cannot say is when in its window the peak was, so for a phase
   that ends inside a window, the window's statistics include readings
   from after it.
 
@@ -567,19 +600,26 @@ is one more reason to read a service by its group.
   ([SRD-42](42_windowed_metrics.md), amended 2026-12-04). The value
   is still the last written, so no existing query changes meaning.
 - **A phase is found by its own samples, not by its outcome row.**
-  `phase_outcomes` keys a row by the phase's name and an empty label
-  text, so the activations of a swept phase overwrite one another and
-  one row is left. The frames of §5.1 are read from `result_success`
-  instead, which has a series for each activation with its labels.
-  The outcome table's key is recorded as its own item in
-  [SRD-98](98_todo_deferred.md).
+  The frames of §5.1 are read from `result_success`, which has a
+  series for each activation with its labels and, unlike an outcome
+  row, the windows the activation was measured in. (When this was
+  built `phase_outcomes` also kept one row for all the activations of
+  a swept phase; it has a row for each since 2026-12-07,
+  [SRD-76](76_phase_outcome_disposition.md).)
+- **The sampler's families have their own cadence in the store**
+  (2026-12-07). They were kept at the store's 30 seconds with
+  everything else, so a session's series could not be read `within`
+  a phase shorter than that, whatever `sysmon_interval` was. They are
+  few series, and the reader of a host measure over a phase is the
+  one who needs them fine, so they alone follow the sampler's
+  interval; the cost at the default interval is three stored samples
+  where there was one.
 
 ## 8. Open
 
-- **Other platforms.** The sampler is Linux only. macOS has the same
-  measures behind `host_statistics`, `sysctl` and `proc_pidinfo`; none
-  is read yet.
-- **Display.** The added categories are not in the status strip (§5).
+- **Other platforms.** Linux only is the decision (§2), not a gap to
+  close. Were another platform wanted, its readers would go in
+  `nmbrs-host` (§9) under names that say whose accounting they are.
 - **Finding a process by name.** `sysmon_procs` takes a pid or a
   pidfile. Matching a command line is not offered: it has to say what
   it does when two processes match.
@@ -661,11 +701,12 @@ the session. Its designation is synthesized with `phase_samples`, so
 the column is that measure over that phase's activations and the row
 is the phase's (or the sweep iteration's, under an anchor).
 
-With `sysmon_phases=on` a phase has its own record of each measure in
-`phase_sysmon_…` (§11), exact at the phase's edges, and that is the
-family to designate: `cpu: avg(phase_sysmon_cpu_util)`. It is read
-like any series of the phase. The session's families remain the way
-to read a session recorded without it.
+A phase has its own record of each measure in `phase_sysmon_…` (§11),
+exact at the phase's edges, and that is the family to designate:
+`cpu: avg(phase_sysmon_cpu_util)`. It is read like any series of the
+phase. The session's families remain the way to read a session
+recorded without it (`sysmon_phases=off`, or a release before the
+phase's families).
 
 The rules:
 
@@ -719,9 +760,9 @@ second reads `/proc`, so the examples' own check passes over it.
 
 ## 11. A phase's own host series
 
-`sysmon_phases=on` makes each phase record the host's measures over
-itself, as series of the phase. Each is the sampler's family with
-`phase_` in front:
+When the sampler runs, each phase records the host's measures over
+itself, as series of the phase. `sysmon_phases=off` turns that off.
+Each is the sampler's family with `phase_` in front:
 
 ```
 phase_sysmon_cpu_util{phase="load", session="…", workload="…", exec_id="1"}
@@ -772,8 +813,14 @@ phase.
 
 ### 11.2 Rules
 
-- The param is `on` or `off`, and needs `sysmon`. It adds nothing to
-  the categories: a phase records what the session's sampler does.
+- The param is `on` or `off`, and needs `sysmon`. It is `on` when not
+  given: a session that measures its host has asked what its phases
+  cost, and the phase's families are the ones a report and a system
+  downstream read by `phase`. The cost is two readings of the host
+  per phase. `off` is for a session with so many short phases that
+  the series are not wanted.
+- It adds nothing to the categories: a phase records what the
+  session's sampler does.
 - The session's own families are unchanged: `sysmon_…` holds the
   session's series and nothing of a phase's.
 - A report designates the phase's family by its name

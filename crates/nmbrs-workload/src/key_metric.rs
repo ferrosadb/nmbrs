@@ -27,7 +27,7 @@ impl KeyMetric {
     }
 
     /// True when `family` is a phase's own record of a sampler family
-    /// (`sysmon_phases=on`, SRD-118 §11): a series of the phase, which
+    /// (SRD-118 §11): a series of the phase, which
     /// carries the same window statistics the sampler's does.
     pub fn is_phase_host_family(family: &str) -> bool {
         family.starts_with("phase_sysmon_")

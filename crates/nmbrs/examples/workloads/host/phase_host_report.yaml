@@ -1,12 +1,12 @@
 # Host measures in each phase's row of the report (SRD-118 §10.1, §11).
 #
 # The session sampler (`sysmon=`) records the host for the whole
-# session, in families named `sysmon_…`. With `sysmon_phases: on` each
-# phase also records the host's measures over itself, read when it
-# starts and when it ends, in families named `phase_sysmon_…` that
-# carry the phase's own labels. A phase says which belong in its
-# report row with `key_metrics:`, the same way it designates its own
-# measures.
+# session, in families named `sysmon_…`. Each phase also records the
+# host's measures over itself, read when it starts and when it ends,
+# in families named `phase_sysmon_…` that carry the phase's own
+# labels (`sysmon_phases: "off"` leaves them out). A phase says which
+# belong in its report row with `key_metrics:`, the same way it
+# designates its own measures.
 #
 # A designation is `column: agg(family)`. Matchers in braces after the
 # family select among its series: a family with a subject has one
@@ -54,12 +54,13 @@
 #   closing      one: the first taken once the phase was over
 #
 # The pause's `ram_after` below is one of these. This is also the way
-# to read a session that was recorded without `sysmon_phases`.
+# to read a session that was recorded with `sysmon_phases: "off"`,
+# which leaves the phases' families out.
 #
 # A server on the same host is told apart from nmbrs by its control
 # group, which the kernel accounts for per device:
 #
-#   nmbrs run … sysmon=cpu,io,cgroup sysmon_phases=on \
+#   nmbrs run … sysmon=cpu,io,cgroup \
 #       sysmon_cgroups=node:system.slice/db.service
 #
 #     node_cores:  avg(phase_sysmon_cgroup_cpu_cores{cgroup="node"})
@@ -77,10 +78,7 @@
 params:
   sysmon: any
   # Seconds between samples. The default is 5.
-  sysmon_interval: 0.5
-  # Each phase records the host's measures over itself, in families
-  # named `phase_sysmon_…`, under its own labels.
-  sysmon_phases: "on"
+  sysmon_interval: 500ms
 
 scenarios:
   default:

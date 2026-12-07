@@ -272,6 +272,37 @@ fn what_is_wrong_with_a_read_op_is_said_before_the_run() {
     }
 }
 
+/// The store keeps the sampler's families at a cadence near the
+/// sampler's interval and not at its own 30 seconds, so a phase of a
+/// few seconds has stored samples wholly inside it (SRD-118 §5.1).
+#[test]
+fn a_short_phase_holds_whole_samples_of_a_host_series() {
+    let dir = sandbox("short-phase");
+    let workload = "\
+scenarios:
+  default: [a]
+phases:
+  a:
+    adapter: stdout
+    cycles: 25
+    rate: 10
+    ops:
+      one:
+        stmt: \"a {cycle}\"
+";
+    let (printed, ok) = run(&dir, workload, &["sysmon=cpu", "sysmon_interval=0.25"]);
+    assert!(ok, "{printed}");
+    assert!(
+        printed.contains("the host sampler's every 1s") || {
+            let log = std::fs::read_to_string(dir.join("sessions/s/session.log")).unwrap();
+            log.contains("the host sampler's every 1s")
+        },
+        "{printed}"
+    );
+    let inside = query(&dir, &["sysmon_cpu_util", "--phase-samples", "within"]);
+    assert!(inside.contains(r#"phase="a""#), "{inside}");
+}
+
 /// A session's series has no phase of its own; `--phase-samples`
 /// reads it once for each phase, with the phase's labels.
 #[test]
@@ -331,20 +362,17 @@ fn a_host_series_is_queried_over_a_phase() {
     assert_eq!(value(&own, r#"phase="a""#), 30.0, "{own}");
 }
 
-/// With `sysmon_phases=on` each phase records the host's measures
-/// over itself, under its own labels and in families of their own
-/// (`phase_sysmon_…`), apart from the session's.
+/// With the sampler on, each phase records the host's measures over
+/// itself, under its own labels and in families of their own
+/// (`phase_sysmon_…`), apart from the session's. Nothing more than
+/// `sysmon=` asks for it.
 #[test]
 fn each_phase_records_its_own_host_series() {
     let dir = sandbox("per-phase");
     let (printed, ok) = run(
         &dir,
         TWO_PHASES,
-        &[
-            "sysmon=cpu,ram,proc",
-            "sysmon_interval=0.25",
-            "sysmon_phases=on",
-        ],
+        &["sysmon=cpu,ram,proc", "sysmon_interval=0.25"],
     );
     assert!(ok, "{printed}");
     assert!(printed.contains("and over each phase"), "{printed}");
@@ -370,12 +398,18 @@ fn each_phase_records_its_own_host_series() {
     assert!(value(&seen, r#"phase="a""#) >= 3.0, "{seen}");
 }
 
-/// Without `sysmon_phases` no phase family is written.
+/// `sysmon_phases=off` leaves the session's families alone: no phase
+/// family is written.
 #[test]
-fn no_phase_family_is_written_unless_asked_for() {
+fn no_phase_family_is_written_when_turned_off() {
     let dir = sandbox("no-per-phase");
-    let (printed, ok) = run(&dir, TWO_PHASES, &["sysmon=cpu", "sysmon_interval=0.25"]);
+    let (printed, ok) = run(
+        &dir,
+        TWO_PHASES,
+        &["sysmon=cpu", "sysmon_interval=0.25", "sysmon_phases=off"],
+    );
     assert!(ok, "{printed}");
+    assert!(!printed.contains("and over each phase"), "{printed}");
     let cpu = query(&dir, &["phase_sysmon_cpu_util"]);
     assert!(!cpu.contains("phase_sysmon_cpu_util{"), "{cpu}");
 }

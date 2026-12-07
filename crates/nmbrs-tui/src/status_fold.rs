@@ -248,9 +248,13 @@ pub const GLYPH_IO: char = '⛃';
 pub const GLYPH_RAM: char = '▤';
 pub const GLYPH_RAMBW: char = '⇅';
 pub const GLYPH_STORAGE: char = '⛁';
+pub const GLYPH_PRESSURE: char = '⧖';
 
 /// Display order + glyphs for the sysmon strip, in the category order the
-/// setting names them: cpu, io, ram, rambw, storage. Only enabled
+/// setting names them: cpu, io, ram, rambw, storage, pressure. A meter is
+/// a share between nothing and all, so the strip holds the categories
+/// that are one; throughput, processes and control groups are amounts
+/// and are in the detail line alone ([`sysmon_detail_line`]). Only enabled
 /// categories appear — a `Some` field is an enabled category with a
 /// measurement; absent is absent, not zero.
 ///
@@ -258,7 +262,8 @@ pub const GLYPH_STORAGE: char = '⛁';
 /// text-presentation symbols — an emoji-presentation glyph would occupy two
 /// terminal cells and shift every divider on the row. ⚙ cpu, ⛃ io (busy
 /// platters), ▤ ram (bank rows), ⇅ rambw (transfer), ⛁ storage (space on
-/// the same platters, hollow).
+/// the same platters, hollow), ⧖ pressure (time spent waiting: the
+/// greatest of the three resources' stalled shares).
 pub fn sysmon_items(s: &nmbrs_runtime::sysmon::SysmonSample) -> Vec<(char, f64)> {
     let mut items = Vec::new();
     if let Some(c) = &s.cpu {
@@ -276,7 +281,55 @@ pub fn sysmon_items(s: &nmbrs_runtime::sysmon::SysmonSample) -> Vec<(char, f64)>
     if let Some((_, u)) = &s.storage {
         items.push((GLYPH_STORAGE, *u));
     }
+    if let Some(p) = &s.pressure {
+        items.push((GLYPH_PRESSURE, most_stalled(p).1));
+    }
     items
+}
+
+/// The resource some work waited on for the greatest share of the
+/// window, and that share.
+fn most_stalled(p: &nmbrs_host::pressure::PressureReading) -> (&'static str, f64) {
+    [("cpu", p.cpu), ("mem", p.mem), ("io", p.io)]
+        .into_iter()
+        .fold(
+            ("cpu", p.cpu),
+            |most, each| {
+                if each.1 > most.1 { each } else { most }
+            },
+        )
+}
+
+/// A count of bytes in the largest binary unit that leaves it at least
+/// one: `1.5GiB`, `12MiB`.
+fn bytes(n: f64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = n.max(0.0);
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if value >= 10.0 || unit == 0 {
+        format!("{value:.0}{}", UNITS[unit])
+    } else {
+        format!("{value:.1}{}", UNITS[unit])
+    }
+}
+
+/// How many subjects of one kind the detail line names before it
+/// counts the rest.
+const DETAIL_SUBJECTS: usize = 3;
+
+/// `each` joined, the first [`DETAIL_SUBJECTS`] of them, and how many
+/// more there are.
+fn subjects(each: Vec<String>) -> String {
+    let more = each.len().saturating_sub(DETAIL_SUBJECTS);
+    let mut shown: Vec<String> = each.into_iter().take(DETAIL_SUBJECTS).collect();
+    if more > 0 {
+        shown.push(format!("+{more}"));
+    }
+    shown.join(", ")
 }
 
 /// The right-side body for the sysmon detail row: the latest numbers with
@@ -317,6 +370,47 @@ pub fn sysmon_detail_line(s: &nmbrs_runtime::sysmon::SysmonSample) -> String {
     }
     if let Some((mount, u)) = &s.storage {
         parts.push(format!("{GLYPH_STORAGE} storage {mount} {}", pct(*u)));
+    }
+    if let Some(p) = &s.pressure {
+        let (resource, share) = most_stalled(p);
+        parts.push(format!("{GLYPH_PRESSURE} stall {resource} {}", pct(share)));
+    }
+    // The amounts have no meter: the busiest interface, then each
+    // watched process and control group by name.
+    if let Some(busiest) = s.net.iter().max_by(|a, b| {
+        (a.rx_bytes_per_s + a.tx_bytes_per_s).total_cmp(&(b.rx_bytes_per_s + b.tx_bytes_per_s))
+    }) {
+        parts.push(format!(
+            "net {} ↓{}/s ↑{}/s",
+            busiest.iface,
+            bytes(busiest.rx_bytes_per_s),
+            bytes(busiest.tx_bytes_per_s)
+        ));
+    }
+    if !s.procs.is_empty() {
+        let each = s
+            .procs
+            .iter()
+            .map(|p| format!("{} {:.1}c {}", p.name, p.cpu_cores, bytes(p.rss_bytes)))
+            .collect();
+        parts.push(format!("proc {}", subjects(each)));
+    }
+    if !s.cgroups.is_empty() {
+        let each = s
+            .cgroups
+            .iter()
+            .map(|g| {
+                let mut text = g.name.clone();
+                if let Some(cores) = g.cpu_cores {
+                    text.push_str(&format!(" {cores:.1}c"));
+                }
+                if let Some(mem) = g.mem_bytes {
+                    text.push_str(&format!(" {}", bytes(mem)));
+                }
+                text
+            })
+            .collect();
+        parts.push(format!("cgroup {}", subjects(each)));
     }
     format!("  sys: {}", parts.join(" · "))
 }
@@ -775,10 +869,16 @@ mod tests {
             ram: Some((0.22, 0.61)),
             rambw: Some(0.33),
             storage: Some(("/".into(), 0.40)),
+            pressure: Some(nmbrs_host::pressure::PressureReading {
+                cpu: 0.02,
+                io: 0.31,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let body = sysmon_detail_line(&sample);
         let strip: Vec<char> = sysmon_items(&sample).iter().map(|(g, _)| *g).collect();
+        assert!(body.contains("⧖ stall io 31%"), "{body}");
 
         // Same glyphs, same order, on both sides.
         let in_body: Vec<char> = body.chars().filter(|c| strip.contains(c)).collect();
@@ -794,12 +894,57 @@ mod tests {
             (GLYPH_RAM, "ram"),
             (GLYPH_RAMBW, "rambw"),
             (GLYPH_STORAGE, "storage"),
+            (GLYPH_PRESSURE, "stall"),
         ] {
             assert!(
                 body.contains(&format!("{glyph} {name}")),
                 "{glyph} must sit immediately before `{name}`:\n{body}"
             );
         }
+    }
+
+    /// The categories that are amounts are named in the detail line and
+    /// have no meter: the busiest interface, and each watched process
+    /// and control group up to three, with the rest counted.
+    #[test]
+    fn amounts_are_in_the_detail_line_without_a_meter() {
+        let proc_named = |name: &str| nmbrs_host::process::ProcReading {
+            name: name.into(),
+            cpu_cores: 2.5,
+            rss_bytes: 3.0 * 1024.0 * 1024.0 * 1024.0,
+            threads: 8.0,
+            io_bytes_per_s: None,
+        };
+        let sample = nmbrs_runtime::sysmon::SysmonSample {
+            net: vec![
+                nmbrs_host::net::NetRate {
+                    iface: "lo".into(),
+                    rx_bytes_per_s: 10.0,
+                    tx_bytes_per_s: 10.0,
+                },
+                nmbrs_host::net::NetRate {
+                    iface: "eth0".into(),
+                    rx_bytes_per_s: 2048.0,
+                    tx_bytes_per_s: 512.0,
+                },
+            ],
+            procs: ["nmbrs", "a", "b", "c"].map(proc_named).into(),
+            cgroups: vec![nmbrs_host::cgroup::CgroupReading {
+                name: "node".into(),
+                cpu_cores: Some(4.0),
+                mem_bytes: Some(512.0 * 1024.0 * 1024.0),
+                io: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let body = sysmon_detail_line(&sample);
+        assert!(body.contains("net eth0 ↓2.0KiB/s ↑512B/s"), "{body}");
+        assert!(
+            body.contains("proc nmbrs 2.5c 3.0GiB, a 2.5c 3.0GiB, b 2.5c 3.0GiB, +1"),
+            "{body}"
+        );
+        assert!(body.contains("cgroup node 4.0c 512MiB"), "{body}");
+        assert!(sysmon_items(&sample).is_empty());
     }
 
     /// A category that was not measured contributes NO glyph to either side —

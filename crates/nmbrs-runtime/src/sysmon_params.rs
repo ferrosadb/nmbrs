@@ -59,14 +59,7 @@ pub fn read(params: &HashMap<String, String>) -> Result<Option<(Selection, Sysmo
     let selection = sysmon::parse_selection(setting)?;
     let interval = match params.get("sysmon_interval") {
         None => DEFAULT_INTERVAL,
-        Some(v) => match v.trim_end_matches('s').parse::<f64>() {
-            Ok(secs) if secs > 0.0 => Duration::from_secs_f64(secs),
-            _ => {
-                return Err(format!(
-                    "sysmon_interval: expected seconds (e.g. `sysmon_interval=5`), got '{v}'"
-                ));
-            }
-        },
+        Some(v) => parse_interval(v)?,
     };
     let membw_peak_bytes_per_s = match params.get("sysmon_membw_gbps") {
         None => None,
@@ -104,9 +97,11 @@ pub fn read(params: &HashMap<String, String>) -> Result<Option<(Selection, Sysmo
                 .to_string(),
         );
     }
+    // On with the sampler unless turned off: a session that measures
+    // its host measures each phase too (SRD-118 §11).
     let per_phase = match params.get("sysmon_phases").map(String::as_str) {
-        None | Some("off") => false,
-        Some("on") => true,
+        None | Some("on") => true,
+        Some("off") => false,
         Some(other) => {
             return Err(format!(
                 "sysmon_phases: expected `on` or `off`, got '{other}'"
@@ -131,11 +126,34 @@ pub fn read(params: &HashMap<String, String>) -> Result<Option<(Selection, Sysmo
     )))
 }
 
+/// Read `sysmon_interval`: a positive number, whole or fractional, with
+/// `ms`, `s` or `m` after it. A bare number is seconds, as it is for
+/// every time param.
+fn parse_interval(v: &str) -> Result<Duration, String> {
+    let text = v.trim();
+    let (number, scale) = if let Some(n) = text.strip_suffix("ms") {
+        (n, 1e-3)
+    } else if let Some(n) = text.strip_suffix('s') {
+        (n, 1.0)
+    } else if let Some(n) = text.strip_suffix('m') {
+        (n, 60.0)
+    } else {
+        (text, 1.0)
+    };
+    match number.trim().parse::<f64>() {
+        Ok(n) if n > 0.0 && n.is_finite() => Ok(Duration::from_secs_f64(n * scale)),
+        _ => Err(format!(
+            "sysmon_interval: expected a time such as `5`, `0.5`, `500ms` or `1m` \
+             (a bare number is seconds), got '{v}'"
+        )),
+    }
+}
+
 /// Start the sampler the session's params ask for, if they ask for
 /// one. Must be called inside the session's runtime.
 ///
 /// Returns the way for a phase to record the host's measures over
-/// itself, when `sysmon_phases=on` and the sampler runs.
+/// itself, when the sampler runs and `sysmon_phases=off` is not given.
 pub fn start(
     params: &HashMap<String, String>,
     component: &Arc<RwLock<Component>>,
@@ -211,11 +229,15 @@ mod tests {
         assert!(matches!(selection, Selection::Cats(c) if c.cpu && c.proc && !c.io));
         assert_eq!(config.interval, DEFAULT_INTERVAL);
         assert!(config.procs.is_empty() && config.membw_peak_bytes_per_s.is_none());
-        assert!(!config.per_phase);
+        assert!(config.per_phase);
         let (_, config) = read(&params(&[("sysmon", "cpu"), ("sysmon_phases", "on")]))
             .unwrap()
             .unwrap();
         assert!(config.per_phase);
+        let (_, config) = read(&params(&[("sysmon", "cpu"), ("sysmon_phases", "off")]))
+            .unwrap()
+            .unwrap();
+        assert!(!config.per_phase);
 
         let (_, config) = read(&params(&[
             ("sysmon", "any"),
@@ -263,6 +285,26 @@ mod tests {
             err.contains("`sysmon_interval` is set and `sysmon` is not"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn the_interval_is_a_time_with_or_without_a_unit() {
+        for (text, millis) in [
+            ("5", 5000),
+            ("0.25", 250),
+            ("2s", 2000),
+            ("500ms", 500),
+            ("1.5m", 90_000),
+        ] {
+            assert_eq!(
+                parse_interval(text).unwrap(),
+                Duration::from_millis(millis),
+                "{text}"
+            );
+        }
+        for text in ["soon", "0", "-1s", "5h", "ms", "inf"] {
+            assert!(parse_interval(text).is_err(), "{text}");
+        }
     }
 
     #[test]

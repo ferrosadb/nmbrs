@@ -40,7 +40,7 @@ params:
 | Param | Default | Meaning |
 |---|---|---|
 | `sysmon` | off | `any`, `all`, or a comma list of categories |
-| `sysmon_interval` | `5` | seconds between samples |
+| `sysmon_interval` | `5` | the time between samples; a bare number is seconds, and `500ms`, `2s`, `1m` are accepted |
 | `sysmon_procs` | none | other processes to watch: `name:pid` or `name:/path/to/pidfile`, comma separated |
 | `sysmon_membw_gbps` | none | the host's peak memory bandwidth in GB/s, for `rambw` |
 
@@ -119,11 +119,11 @@ A guard reacts within one reporting interval of the sample.
 
 ### Over one phase
 
-The plain way is to have each phase record the host's measures over
-itself. Add `sysmon_phases=on`:
+With the sampler on, each phase records the host's measures over
+itself:
 
 ```
-$ nmbrs run workload=foo.yaml sysmon=cpu,io,cgroup sysmon_phases=on \
+$ nmbrs run workload=foo.yaml sysmon=cpu,io,cgroup \
     sysmon_cgroups=node:system.slice/db.service
 $ nmbrs metrics query 'phase_sysmon_cpu_util{phase="load"}'
 $ nmbrs metrics query 'phase_sysmon_cgroup_io_write_bytes_per_s_max{phase="compaction",cgroup="node"}'
@@ -143,7 +143,9 @@ host over the whole session and `phase_sysmon_cpu_util` the host over
 one phase; neither is to be added to the other, and a query or a
 dashboard over one family never mixes the two.
 
-For a session recorded without `sysmon_phases` there are only the
+`sysmon_phases=off` turns the phase's families off, for a session
+with more short phases than it wants series for. For a session
+recorded that way, or by a release before 0.7.4, there are only the
 session's families, which have no `phase` label, so
 `sysmon_cpu_util{phase="load"}` finds nothing. To read one over a
 phase then, say which of its samples count toward the phase:
@@ -170,17 +172,20 @@ sysmon_proc_rss_bytes{proc="node", phase="load", phase_samples="closing"}
 
 Two things to know about what you get:
 
-- **The store writes each host series once per 30 seconds**, and once
-  more when the session ends. A phase of minutes is read from several
-  samples; a phase shorter than that from the one that covers it,
-  which `within` will not find.
+- **The store writes each host series about as often as the sampler
+  reads**: at the metrics cadence nearest above `sysmon_interval`
+  (every 10 seconds at the default interval of 5, every second at an
+  interval of a second or less), and once more when the session ends.
+  A phase shorter than that is read from the stored sample that
+  covers it, which `within` will not find; lower `sysmon_interval` to
+  read short phases `within`.
 - **Nothing the sampler read in between is lost.** A stored sample's
-  value is the last reading of its 30 seconds, and with it are the
+  value is the last reading of its window, and with it are the
   least, the greatest and the mean of every reading in them, under
   the family's name with `_min`, `_max` or `_mean` added:
   `sysmon_pressure_io_max`, `sysmon_cpu_util_mean`. A report's `min`,
   `max` and `avg` of a host measure use these for you. What a sample
-  cannot tell you is when within its 30 seconds a peak was.
+  cannot tell you is when within its window a peak was.
 - This reads a finished session's store. A `stop_when:` during the run
   cannot use it.
 
@@ -317,14 +322,13 @@ get into it in two ways.
 ### The sampler's measures as a phase's columns
 
 A phase lists the measures that belong in its row under
-`key_metrics:`, as `column: agg(family)`. With `sysmon_phases` on,
-designate the phase's own families, `phase_sysmon_…`:
+`key_metrics:`, as `column: agg(family)`. Designate the phase's own
+families, `phase_sysmon_…`:
 
 ```yaml
 params:
   sysmon: cpu,ram,io,pressure,cgroup
   sysmon_cgroups: node:system.slice/db.service
-  sysmon_phases: "on"
 
 phases:
   load:
@@ -365,8 +369,8 @@ up, to show the shape):
   family: it is a level, or a rate already.
 - The phase does not turn the sampler on. `sysmon` in `params:` or on
   the command line does.
-- A `phase_sysmon_…` column is exact at the phase's edges. Without
-  `sysmon_phases` those families do not exist and the column is
+- A `phase_sysmon_…` column is exact at the phase's edges. Under
+  `sysmon_phases=off` those families do not exist and the column is
   empty; designate the session's `sysmon_…` family instead.
 - `nmbrs report synth workload=<file>` prints the report that will be
   made, queries and all, without running anything.

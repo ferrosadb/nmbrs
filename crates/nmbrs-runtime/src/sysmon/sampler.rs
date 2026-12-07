@@ -224,7 +224,8 @@ impl Previous {
 /// and to `observer.sysmon_update`.
 ///
 /// Returns the way for a phase to bracket itself when the config asks
-/// for a phase's own series (`sysmon_phases=on`), and `None` otherwise.
+/// for a phase's own series (the default; `sysmon_phases=off` turns it
+/// off), and `None` otherwise.
 pub fn spawn(
     config: SysmonConfig,
     component: Arc<RwLock<Component>>,

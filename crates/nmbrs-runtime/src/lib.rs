@@ -143,6 +143,7 @@ pub mod scope_tree;
 pub mod session;
 pub mod session_signals;
 pub(crate) mod stop_conditions;
+pub mod store_cadence;
 pub mod suggest;
 pub mod synthesis;
 pub mod sysmon;

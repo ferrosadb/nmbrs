@@ -23,9 +23,14 @@ runnable, but the per-theme demos above them are the better starting point.
 - `op_inline_forms` — how `op=` is detected and de-sugared, with the YAML equivalent
 - `feature_showcase` — a tour of phases, scenarios, params, conditions
 
+### checking/ — what `nmbrs check` holds a workload's rules to
+
+- `checker_refusals` — rules the checker refuses, shown with `#@ check <fixture>` cases: a misspelled directive, a `check` case that also says how to run
+
 ### iteration/ — comprehensions, control flow, conditionals
 - `cartesian_space` — mixed-radix 3D coordinate decomposition
 - `control_flow` — `do_while` / `do_until` at scenario level
+- `sweep_identity` — each activation of a swept phase has its own identity: skipped or re-run one by one in a later run of the session
 - `conditional_ops` — `if:` field for per-cycle op skipping
 - `comprehension_coverage` — comprehension-surface matrix *(fixture)*
 

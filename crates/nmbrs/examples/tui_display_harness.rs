@@ -181,7 +181,9 @@ fn dispatch(line: &str, handle: &RunStateHandle) -> bool {
             }
         }
         Some("sysmon") => {
-            // `sysmon <disk> <cpu> <maxcore> <mem> <cache>` — fractions.
+            // `sysmon <disk> <cpu> <maxcore> <mem> <cache> [<io-stall>]` —
+            // fractions. The sixth, when given, turns the pressure
+            // category on with that share of the window stalled on I/O.
             let mut f = || {
                 parts
                     .next()
@@ -189,6 +191,12 @@ fn dispatch(line: &str, handle: &RunStateHandle) -> bool {
                     .unwrap_or(0.0)
             };
             let (disk, cpu, maxcore, mem, cache) = (f(), f(), f(), f(), f());
+            let pressure = parts.next().and_then(|v| v.parse::<f64>().ok()).map(|io| {
+                nmbrs_host::pressure::PressureReading {
+                    io,
+                    ..Default::default()
+                }
+            });
             handle.send(RunStateCmd::Sysmon(nmbrs_runtime::sysmon::SysmonSample {
                 cpu: Some(nmbrs_host::cpu::CpuReading {
                     mean: cpu,
@@ -203,6 +211,7 @@ fn dispatch(line: &str, handle: &RunStateHandle) -> bool {
                 ram: Some((mem, cache)),
                 rambw: None,
                 storage: None,
+                pressure,
                 ..Default::default()
             }));
         }

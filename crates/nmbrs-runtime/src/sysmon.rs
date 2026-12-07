@@ -137,8 +137,8 @@ pub struct SysmonConfig {
     pub procs: Vec<process::ProcTarget>,
     /// The control groups `sysmon_cgroups=` names.
     pub cgroups: Vec<cgroup::CgroupTarget>,
-    /// `sysmon_phases=on`: each phase also records the host's measures
-    /// over itself, under its own labels (SRD-118 §11).
+    /// Each phase also records the host's measures over itself, under
+    /// its own labels (SRD-118 §11). True unless `sysmon_phases=off`.
     pub per_phase: bool,
 }
 
