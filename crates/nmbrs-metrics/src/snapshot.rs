@@ -236,6 +236,14 @@ impl MetricSet {
         self.families.iter().find(|f| f.name() == name)
     }
 
+    /// This window with only the families `keep` says yes to by name.
+    /// Its time, interval and close marks are the window's own.
+    pub fn with_families(&self, keep: impl Fn(&str) -> bool) -> MetricSet {
+        let mut kept = self.clone();
+        kept.families.retain(|family| keep(family.name()));
+        kept
+    }
+
     /// Number of families in this set.
     pub fn len(&self) -> usize {
         self.families.len()

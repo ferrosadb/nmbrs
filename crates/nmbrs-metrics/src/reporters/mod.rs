@@ -5,6 +5,7 @@
 
 pub mod console;
 pub mod csv;
+pub mod family_filter;
 pub mod metrics_log;
 pub mod openmetrics;
 pub mod openmetrics_parse;

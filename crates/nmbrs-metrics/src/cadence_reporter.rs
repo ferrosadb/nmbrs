@@ -361,11 +361,16 @@ struct SubscriptionState {
     /// terminal disposition). The owner stops spawning delivery fibers
     /// for a finished subscription; it's reaped by `unsubscribe`.
     finished: AtomicBool,
+    /// When the deliveries now in flight began to queue: the moment a
+    /// window was sent while none was pending. A backlog that is as old
+    /// as the cadence has outlived its own tick.
+    backlog_since: Mutex<Instant>,
 }
 
 impl SubscriptionState {
     fn new() -> Self {
         Self {
+            backlog_since: Mutex::new(Instant::now()),
             last_delivered: Mutex::new(Instant::now()),
             consecutive_drops: AtomicU64::new(0),
             timeout_fired: AtomicBool::new(false),
@@ -399,10 +404,11 @@ struct Subscription {
     /// The sink, shared with the ephemeral delivery fibers. Each delivery
     /// `lock().await`s it, so windows are delivered **serialized and in
     /// order, losslessly** (a durable sink — e.g. SQLite — must not drop
-    /// windows). Backpressure is bounded at the fanout: while
-    /// `pending()` (in-flight deliveries) is at `channel_capacity`, new
-    /// windows are dropped + the stall timeout escalates — the same
-    /// bounded-then-lossy contract the channel had. `flush` runs once, at
+    /// windows). Backpressure is bounded at the fanout: once
+    /// `pending()` (in-flight deliveries) is at `channel_capacity` and
+    /// that backlog has stood for a whole cadence, new windows are
+    /// dropped + the stall timeout escalates. One tick's windows, however
+    /// many paths close in it, are all delivered. `flush` runs once, at
     /// unsubscribe/shutdown (after `quiesce`, so the lock is uncontended).
     reporter: Arc<tokio::sync::Mutex<Box<dyn Reporter>>>,
     /// Wraps each delivery fiber in the subscriber's context (`None` for
@@ -1281,11 +1287,22 @@ fn fanout_owner(
                 continue;
             }
 
-            // Bounded backpressure: while in-flight deliveries (pending =
-            // sent − delivered) are at capacity, drop this window and
-            // escalate the stall timeout — the same policy the bounded
-            // channel had when it filled. Keeps a wedged sink from piling
-            // up unbounded `lock().await` waiters.
+            // Bounded backpressure: when in-flight deliveries (pending =
+            // sent − delivered) are at capacity AND have been queued for
+            // a whole cadence, drop this window and escalate the stall
+            // timeout. Keeps a wedged sink from piling up unbounded
+            // `lock().await` waiters.
+            //
+            // The age is what tells a wedged sink from a busy tick. A
+            // tick closes one window for every path at once, and the
+            // owner sends them all before any delivery fiber has run:
+            // counting alone dropped every window past the capacity in
+            // each tick, so a session with more paths than the capacity
+            // kept only some of its series' windows. A backlog younger
+            // than the cadence is this tick's own and is delivered whole;
+            // one that has stood for a cadence is a sink that did not
+            // finish the tick before, and what piles up behind it is
+            // bounded by a tick's paths.
             //
             // A sealed window is never dropped. A quiesce, a scope close
             // and the shutdown flush each seal one window per path, all
@@ -1296,7 +1313,15 @@ fn fanout_owner(
             // paths, not by time, so they cannot pile up as a steady
             // stream behind a wedged sink can.
             let sealed = snapshot.close_reason().is_some();
-            if !sealed && sub.state.pending() >= sub.opts.channel_capacity as u64 {
+            let pending = sub.state.pending();
+            let backlog_age = sub
+                .state
+                .backlog_since
+                .lock()
+                .map(|since| since.elapsed())
+                .unwrap_or_default();
+            if !sealed && pending >= sub.opts.channel_capacity as u64 && backlog_age >= sub.cadence
+            {
                 let drops = sub.state.consecutive_drops.fetch_add(1, Ordering::Relaxed) + 1;
                 if let Some(timeout) = sub.opts.timeout {
                     let last = sub
@@ -1326,6 +1351,11 @@ fn fanout_owner(
                 continue;
             }
 
+            if pending == 0
+                && let Ok(mut since) = sub.state.backlog_since.lock()
+            {
+                *since = Instant::now();
+            }
             sub.state.sent.fetch_add(1, Ordering::Relaxed);
             let reporter = sub.reporter.clone();
             let state = sub.state.clone();
@@ -1904,6 +1934,38 @@ mod tests {
 
         // Unblock so the worker can drain before shutdown.
         block.store(false, Ordering::Relaxed);
+    }
+
+    /// A tick closes a window for every path at once. All of them reach
+    /// a subscriber whose sink keeps up, however many more there are
+    /// than its capacity: the capacity bounds a backlog that outlives
+    /// its tick, not the width of one tick.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tick_wider_than_the_capacity_is_delivered_whole() {
+        let cadence = Duration::from_millis(200);
+        let cadences = Cadences::new(&[cadence]).unwrap();
+        let reporter = Arc::new(CadenceReporter::new(CadenceTree::plan_default(cadences)));
+        let count = Arc::new(AtomicU64::new(0));
+        reporter
+            .subscribe(
+                cadence,
+                Box::new(CountingReporter {
+                    count: count.clone(),
+                }),
+                SubscriptionOpts::default(),
+            )
+            .unwrap();
+
+        let paths = 5 * DEFAULT_SUBSCRIPTION_CHANNEL_CAPACITY as u64;
+        for path in 0..paths {
+            let labels = Labels::of("path", path.to_string());
+            reporter.ingest(&labels, counter_set(cadence, 1));
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while count.load(Ordering::Relaxed) < paths && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(count.load(Ordering::Relaxed), paths);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

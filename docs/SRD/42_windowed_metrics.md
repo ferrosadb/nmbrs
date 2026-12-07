@@ -308,6 +308,27 @@ Subscribers are notified *off* the scheduler thread — the
 scheduler hands the `Arc` to an async dispatcher and continues
 the cascade. Slow subscribers can never stall the cascade.
 
+#### What is dropped for a slow subscriber
+
+Deliveries to one subscriber are serialized, in order. A window is
+dropped for a subscriber only when both hold: its deliveries in
+flight are at its capacity, and that backlog has stood for a whole
+cadence. A sealed window (a scope close, a quiesce, the shutdown
+flush) is never dropped.
+
+The age matters because a tick closes one window for every path at
+once, and they are all handed over before any is delivered. Counting
+alone (the rule until 2026-12-07) dropped every window past the
+capacity in each tick, so a session with more paths than the
+capacity (eight) kept only some of its series' windows in the store,
+and which ones varied from tick to tick; only the sealed windows at
+the end were whole. A backlog younger than the cadence is the tick's
+own and is delivered whole. One that has stood for a cadence is a
+sink that did not finish the tick before, and what queues behind it
+is bounded by one tick's paths
+(`cadence_reporter::fanout_owner`;
+`a_tick_wider_than_the_capacity_is_delivered_whole`).
+
 #### Per-subscriber delivery timeout
 
 Each subscriber has a per-cadence delivery timeout. The
@@ -526,7 +547,9 @@ just at different points in time. Combining them is well-defined:
   PromQL-speaking system.)
 - **A gauge's window statistics** ride beside its value and never
   replace it (amended 2026-12-04). A stored window is long (30 seconds
-  in the session's store), and the last value written in it says
+  in the session's store; the host sampler's families alone are kept
+  at a cadence near the sampler's interval,
+  [SRD-118](118_host_measurement.md) §5.1), and the last value written in it says
   nothing of a peak before it. So a gauge point also carries the
   least, the greatest, the sum and the count of the *observations* in
   its window, and they combine as such: least of the least, greatest
