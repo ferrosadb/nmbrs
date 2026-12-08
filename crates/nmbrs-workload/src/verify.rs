@@ -58,6 +58,9 @@
 //! an extension other than `.yaml` / `.yml`, so a walk of the directory does
 //! not check it on its own account.
 
+pub mod metric_rule;
+
+use metric_rule::{MetricRule, MetricRuleDraft};
 use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,6 +75,7 @@ const DIRECTIVE_KEYS: &[&str] = &[
     "expect",
     "expect-fail",
     "check",
+    "metric",
     "requires",
     "timeout",
     "case",
@@ -103,6 +107,9 @@ pub struct VerifyCase {
     /// relative to the workload's directory, and not `nmbrs run` on the
     /// workload. It takes no `run`, `again` or `session`.
     pub check: Option<String>,
+    /// `#@ metric <query>` rules (SRD-120): what the run measured, read
+    /// from the session's store once the case's last invocation is over.
+    pub metrics: Vec<MetricRule>,
     pub expects: Vec<Regex>,
     pub expect_fails: Vec<Regex>,
     pub timeout: u64,
@@ -116,6 +123,7 @@ impl VerifyCase {
             again: Vec::new(),
             session_cwd: false,
             check: None,
+            metrics: Vec::new(),
             expects: Vec::new(),
             expect_fails: Vec::new(),
             timeout: DEFAULT_TIMEOUT_SECS,
@@ -138,7 +146,13 @@ impl VerifyCase {
                 self.name
             ));
         }
-        let with = if !self.run_args.is_empty() {
+        let with = if !self.metrics.is_empty() {
+            return Err(format!(
+                "case '{}': `check` and `metric` are in one case; a `check` case runs no \
+                 workload, so it has no session for a `metric` rule to read",
+                self.name
+            ));
+        } else if !self.run_args.is_empty() {
             "run"
         } else if !self.again.is_empty() {
             "again"
@@ -189,6 +203,8 @@ fn parse_directives(src: &str) -> Result<VerifyPlan, String> {
     let mut requires: Option<String> = None;
     let mut cases: Vec<VerifyCase> = Vec::new();
     let mut cur: Option<VerifyCase> = None;
+    // The `metric` rule whose option lines are being read.
+    let mut open: Option<MetricRuleDraft> = None;
 
     for raw in src.lines() {
         let line = raw.trim_start();
@@ -205,8 +221,27 @@ fn parse_directives(src: &str) -> Result<VerifyPlan, String> {
                 cur.get_or_insert_with(|| VerifyCase::new("default"))
             };
         }
+        if metric_rule::OPTIONS.contains(&kw) {
+            let Some(draft) = open.as_mut() else {
+                return Err(format!(
+                    "`#@ {kw}` is an option of a `metric` rule, and no `#@ metric` line is \
+                     before it"
+                ));
+            };
+            draft
+                .set(kw, val)
+                .map_err(|e| metric_refusal(&case!().name, draft, &e))?;
+            continue;
+        }
+        if let Some(draft) = open.take() {
+            close_metric(case!(), draft)?;
+        }
         match kw {
             "requires" => requires = Some(val.to_string()),
+            "metric" => {
+                case!();
+                open = Some(MetricRuleDraft::new(val));
+            }
             "case" => {
                 if let Some(c) = cur.take() {
                     cases.push(c);
@@ -231,10 +266,61 @@ fn parse_directives(src: &str) -> Result<VerifyPlan, String> {
             other => return Err(format!("unknown `#@ {other}` directive")),
         }
     }
+    if let Some(draft) = open.take() {
+        close_metric(cur.get_or_insert_with(|| VerifyCase::new("default")), draft)?;
+    }
     if let Some(c) = cur.take() {
         cases.push(c);
     }
     Ok(VerifyPlan { requires, cases })
+}
+
+/// A refusal of a `metric` rule, naming its case and its query.
+fn metric_refusal(case: &str, draft: &MetricRuleDraft, what: &str) -> String {
+    format!("case '{case}': `metric {}`: {what}", draft.query())
+}
+
+/// Finish a `metric` rule and give it to its case.
+fn close_metric(case: &mut VerifyCase, draft: MetricRuleDraft) -> Result<(), String> {
+    let query = draft.query().to_string();
+    let rule = draft
+        .finish()
+        .map_err(|e| format!("case '{}': `metric {query}`: {e}", case.name))?;
+    case.metrics.push(rule);
+    Ok(())
+}
+
+/// A `metric:` entry of a `verify:` case: a map of `query` and the
+/// rule's options.
+fn metric_from_map(case: &str, v: &serde_yaml::Value) -> Result<MetricRule, String> {
+    let m = v.as_mapping().ok_or_else(|| {
+        format!("case '{case}': `metric` takes a map of `query` and options, or a list of them")
+    })?;
+    let scalar = |key: &str, v: &serde_yaml::Value| match v {
+        serde_yaml::Value::String(s) => Ok(s.clone()),
+        serde_yaml::Value::Number(n) => Ok(n.to_string()),
+        _ => Err(format!("case '{case}': `metric`: `{key}` takes one value")),
+    };
+    let mut draft = MetricRuleDraft::new(match m.get(serde_yaml::Value::from("query")) {
+        Some(q) => scalar("query", q)?,
+        None => String::new(),
+    });
+    for (k, v) in m {
+        let key = k
+            .as_str()
+            .ok_or_else(|| format!("case '{case}': `metric`: an option's name is not text"))?;
+        if key == "query" {
+            continue;
+        }
+        let value = scalar(key, v)?;
+        draft
+            .set(key, &value)
+            .map_err(|e| metric_refusal(case, &draft, &e))?;
+    }
+    let query = draft.query().to_string();
+    draft
+        .finish()
+        .map_err(|e| format!("case '{case}': `metric {query}`: {e}"))
 }
 
 // ── `verify:` YAML block ──────────────────────────────────────────────────
@@ -304,6 +390,15 @@ fn case_from_map(
             .as_str()
             .ok_or("verify: `check` takes the path of one file")?;
         case.check = Some(path.to_string());
+    }
+    match get("metric") {
+        None => {}
+        Some(serde_yaml::Value::Sequence(rules)) => {
+            for rule in rules {
+                case.metrics.push(metric_from_map(&case.name, rule)?);
+            }
+        }
+        Some(rule) => case.metrics.push(metric_from_map(&case.name, rule)?),
     }
     for s in strings_of(get("expect")) {
         case.expects.push(compile(&s)?);
@@ -470,6 +565,8 @@ pub fn run_case(
         Ok((combined, status.success(), timed_out))
     };
 
+    read_case_metrics(binary, workdir, case)?;
+
     let (mut combined, mut succeeded, mut timed_out) = invoke(&case.run_args)?;
     for (i, extra) in case.again.iter().enumerate() {
         if !succeeded || timed_out {
@@ -485,7 +582,78 @@ pub fn run_case(
         succeeded = s;
         timed_out = to;
     }
-    check_case_output(case, &combined, succeeded, timed_out)
+    check_case_output(case, &combined, succeeded, timed_out)?;
+
+    let store = if case.session_cwd {
+        workdir.join("sessions").join("latest").join("metrics.db")
+    } else {
+        session.join("metrics.db")
+    };
+    check_case_metrics(binary, workdir, case, &store)
+}
+
+/// Have `<binary>` read each of the case's `metric` rules and its query,
+/// evaluating nothing: a rule that cannot be read is refused before the
+/// case's workload runs.
+pub fn read_case_metrics(binary: &Path, workdir: &Path, case: &VerifyCase) -> Result<(), String> {
+    for rule in &case.metrics {
+        let (said, code) = metric_assert(binary, workdir, rule, &["--parse-only".to_string()])?;
+        if code != Some(0) {
+            return Err(format!("`metric {}` was refused:\n{said}", rule.query));
+        }
+    }
+    Ok(())
+}
+
+/// Evaluate the case's `metric` rules against `store`, the metrics store
+/// its run left (SRD-120). Every rule is evaluated, so one that fails does
+/// not hide the next.
+pub fn check_case_metrics(
+    binary: &Path,
+    workdir: &Path,
+    case: &VerifyCase,
+    store: &Path,
+) -> Result<(), String> {
+    let against = ["--db".to_string(), store.display().to_string()];
+    let mut failures = Vec::new();
+    for rule in &case.metrics {
+        let (said, code) = metric_assert(binary, workdir, rule, &against)?;
+        if code != Some(0) {
+            failures.push(said.trim_end().to_string());
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// Run `<binary> metrics assert` for `rule` with `extra` arguments, from
+/// `workdir`. What it printed, and its exit code.
+fn metric_assert(
+    binary: &Path,
+    workdir: &Path,
+    rule: &MetricRule,
+    extra: &[String],
+) -> Result<(String, Option<i32>), String> {
+    let output = Command::new(binary)
+        .arg("metrics")
+        .arg("assert")
+        .args(rule.to_args())
+        .args(extra)
+        .current_dir(workdir)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("spawn `metrics assert` failed: {e}"))?;
+    Ok((
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+        output.status.code(),
+    ))
 }
 
 /// How many trailing output lines a failure with no error line is reported

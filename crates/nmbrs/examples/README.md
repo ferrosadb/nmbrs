@@ -25,7 +25,7 @@ runnable, but the per-theme demos above them are the better starting point.
 
 ### checking/ — what `nmbrs check` holds a workload's rules to
 
-- `checker_refusals` — rules the checker refuses, shown with `#@ check <fixture>` cases: a misspelled directive, a `check` case that also says how to run
+- `checker_refusals` — rules the checker refuses, shown with `#@ check <fixture>` cases: a misspelled directive, a `check` case that also says how to run, a `metric` rule that does not state its series
 
 ### iteration/ — comprehensions, control flow, conditionals
 - `cartesian_space` — mixed-radix 3D coordinate decomposition
@@ -60,7 +60,7 @@ runnable, but the per-theme demos above them are the better starting point.
 - `hybrid` — mixed coordinate + control axes in one node
 
 ### metrics/ — synthetic metrics, summaries, reports
-- `synthetic_metrics` — formula-driven SRD-40b synthetic metrics
+- `synthetic_metrics` — formula-driven SRD-40b synthetic metrics; its `metric` rules check the measured values against the formulas (SRD-120)
 - `summary/` — `basics` / `aggregates` / `cli_override` / `gk_context` / `multi_phase` / `sidecar_demo`
 - `report_text_file_demo` — `text` + `file` report item kinds
 - `reports_coverage` — unified `report:` block matrix *(fixture)*

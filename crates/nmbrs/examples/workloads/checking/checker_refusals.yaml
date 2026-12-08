@@ -47,3 +47,8 @@ phases:
 #@ case check_and_run_in_one_case_are_refused
 #@   check fixtures/check_with_run.yaml.txt
 #@   expect-fail `check` and `run` are in one case
+# A `metric` rule says how many series its query returns, so that a
+# query that returns none cannot pass unnoticed.
+#@ case a_metric_rule_states_its_series
+#@   check fixtures/metric_without_series.yaml.txt
+#@   expect-fail does not say how many series its query returns

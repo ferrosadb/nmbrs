@@ -65,6 +65,7 @@ verify:
 | `expect-fail <regex>` | The run must exit **non-zero** *and* match `<regex>` (for workloads that demonstrate an error). |
 | `requires <reason>` | Skip this file (e.g. it needs external infrastructure); the reason is reported. |
 | `check <path>` | The case runs `nmbrs check` on the file at `<path>`, from this workload's directory, and does not run this workload. Its `expect` / `expect-fail` read what that check printed. Takes no `run`, `again` or `session`. |
+| `metric <query>` | A query against the session the case's run made, with what its result must be on the lines after it (see [Checking what a run measured](#checking-what-a-run-measured)). Repeatable. Not in a `check` case. |
 | `timeout <secs>` | Per-case run timeout (default 90s). |
 | `case <name>` | Start a new named case — a file may declare several. |
 
@@ -72,6 +73,93 @@ Each `nmbrs run` is launched in a sandbox working directory with a fresh
 `--session-path`, so checks don't depend on prior-run state or pollute your
 project. Exit code is `0` when every case passes (skips are fine), non-zero
 otherwise.
+
+## Checking what a run measured
+
+`expect` reads what a run printed. A `metric` rule reads what it
+measured: it is a query in the metrics query language, evaluated
+against the session's store when the case's run is over.
+
+```yaml
+#@ case the_run_measures_what_its_formulas_say
+#@   run
+#@   expect completed, 0 failed
+#@   metric forecast_high / ignoring(family) forecast_low
+#@     is 1.2222
+#@     within 0.001
+#@     series one
+#@   metric step_counter_ops
+#@     at-least 1
+#@     at-most 6
+#@     series one
+```
+
+The same rules in a `verify:` block:
+
+```yaml
+verify:
+  the_run_measures_what_its_formulas_say:
+    expect: "completed, 0 failed"
+    metric:
+      - query: forecast_high / ignoring(family) forecast_low
+        is: 1.2222
+        within: 0.001
+        series: one
+      - { query: step_counter_ops, at-least: 1, at-most: 6, series: one }
+```
+
+The lines after `metric` are the rule's options:
+
+| Option | Meaning |
+|---|---|
+| `series one` | The query returns exactly one series, and its value satisfies the rule. |
+| `series each` | The query returns one or more series, and every value satisfies the rule. |
+| `series none` | The query returns no series. Takes none of the options below. |
+| `is <n>` with `within <t>` | The value is within `t` of `n`. `within 1%` is that share of `n`; `within 0` is exactly. |
+| `at-least <n>` | The value is `n` or more. |
+| `at-most <n>` | The value is `n` or less. With `at-least`, a range. |
+| `phase <name>` | Read every selector that names no phase for this phase. |
+| `phase-samples <mode>` | Read a session's series over each phase: `within`, `overlapping`, `nearest`, `closing`. |
+
+`series` is required, and there is no default. A query that returns
+nothing fails `series one` and `series each`, so a measure that was
+never recorded cannot pass as though it were in range. `is` always
+takes `within`.
+
+Each series is read at its last sample of the run. A range of time is
+written in the query (`avg_over_time(latency_ms[30s])`).
+
+There is no option under which some series may fail. Say what you mean
+in the query and expect one series: `max(latency_ms)` with `at-most`,
+or `count(latency_ms > 500)` with `series none`.
+
+Two families divide only when their labels match, and every series
+carries its family's name as a label. `a / b` therefore returns
+nothing; write `a / ignoring(family) b`.
+
+When a rule does not hold, the check prints the query, every series it
+returned with its value, what was required and what was not held:
+
+```text
+metric forecast_high / ignoring(family) forecast_low
+  {exec_id="1",op="synth_op_list",phase="predict",…} = 1.2222222222222223
+  required: one series, is 1.3 within 1%
+  not held: {…} = 1.2222222222222223 is 0.07777777777777772 from 1.3, more than 0.013000000000000001
+```
+
+A rule is `nmbrs metrics assert` run against the case's session, and
+that command can be run by hand against any session:
+
+```sh
+nmbrs metrics assert 'forecast_high / ignoring(family) forecast_low' \
+    --series one --is 1.2222 --within 0.001 --session-path sessions/latest
+```
+
+It exits `0` when the rule holds, `1` when it does not, and `2` when
+the rule, the query or the store cannot be read. A query that is not in
+the language fails its case before the workload runs.
+
+The bundled example is `metrics/synthetic_metrics.yaml`.
 
 ## Checking what the checker refuses
 

@@ -135,5 +135,29 @@ scenarios:
 params:
   cycle_count: 6
 
-# ─── example-walker test directives (crates/nmbrs/tests/example_workloads_in_process.rs) ───
-#@ expect completed, 0 failed
+# ─── what `nmbrs check` verifies of this workload ───
+#
+# The run completes, and what it measured is what the formulas above
+# say (SRD-120). A `metric` rule is a query against the session's
+# store, what each value it returns must be, and how many series it
+# returns. Each series is read at its last sample of the run.
+#
+# forecast_high is latency_curve * 1.1 and forecast_low is
+# latency_curve * 0.9, written on the same cycles, so whatever the
+# curve was, their ratio is 1.1 / 0.9. The two are different
+# families, and `ignoring(family)` pairs their series by the labels
+# they share.
+#
+# step_counter_ops goes up by one each time its op runs, which is
+# once per stanza: at least once, and no more than cycle_count times.
+#@ case the_run_measures_what_its_formulas_say
+#@   run
+#@   expect completed, 0 failed
+#@   metric forecast_high / ignoring(family) forecast_low
+#@     is 1.2222
+#@     within 0.001
+#@     series one
+#@   metric step_counter_ops
+#@     at-least 1
+#@     at-most 6
+#@     series one

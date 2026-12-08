@@ -307,6 +307,55 @@ fn match_flags() -> Vec<Flag> {
 /// but declaring the flags here drives completion — the spec stays the
 /// source of truth (cli_spec §`raw_args`). Keep in sync with
 /// `metricsql_cmd::parse_args`.
+/// The flags of `metrics assert`, for completion (SRD-120).
+fn assert_flags() -> Vec<Flag> {
+    let value = |long: &'static str, help: &'static str| Flag {
+        long,
+        short: None,
+        arity: Arity::Value,
+        value: ValueProvider::None,
+        help,
+        repeatable: false,
+    };
+    let mut out = vec![
+        crate::completion::db_flag(),
+        value(
+            "--series",
+            "How many series the query returns: one | each | none. Required.",
+        ),
+        value("--is", "The value each series must have; takes --within."),
+        value(
+            "--within",
+            "How far from --is a value may be: a number, or a share of it (1%).",
+        ),
+        value("--at-least", "The least each value may be."),
+        value("--at-most", "The greatest each value may be."),
+        value(
+            "--phase",
+            "Add phase=\"<name>\" to every selector that names no phase.",
+        ),
+        Flag {
+            long: "--phase-samples",
+            short: None,
+            arity: Arity::Value,
+            value: ValueProvider::Custom(phase_samples_completer),
+            help: "Read a session's series over each phase: \
+                   within | overlapping | nearest | closing.",
+            repeatable: false,
+        },
+        Flag {
+            long: "--parse-only",
+            short: None,
+            arity: Arity::Bool,
+            value: ValueProvider::None,
+            help: "Read the rule and its query, and evaluate nothing.",
+            repeatable: false,
+        },
+    ];
+    out.extend(session_resolution_flags());
+    out
+}
+
 fn query_flags() -> Vec<Flag> {
     let mut out = vec![
         crate::completion::db_flag(),
@@ -584,6 +633,29 @@ pub fn spec() -> Command {
                 completion_override: None,
             },
             Command {
+                name: "assert",
+                help: "Evaluate a metricsql expression and say whether its result is what was required.",
+                category: Category::Tools,
+                level: Level::Secondary,
+                // Parsed by `metrics_assert`; declared here for completion.
+                flags: assert_flags(),
+                kv_params: &[],
+                dynamic_options: None,
+                // Completion-only positional: see the `query` note above.
+                positionals: vec![crate::cli_spec::Positional {
+                    name: "expr",
+                    help: "metricsql expression; first token completes to a metric family name.",
+                    value: crate::cli_spec::ValueProvider::Custom(
+                        crate::completion::metric_family_provider,
+                    ),
+                    kind: crate::cli_spec::PositionalKind::ZeroOrOne,
+                }],
+                subcommands: Vec::new(),
+                handler: Some(Handler::Sync(handle_assert)),
+                raw_args: true,
+                completion_override: None,
+            },
+            Command {
                 name: "watch",
                 help: "Live-update a metricsql expression on a polling interval.",
                 category: Category::Tools,
@@ -770,6 +842,10 @@ fn handle_query(p: ParsedCommand) -> Result<(), String> {
     Ok(())
 }
 
+fn handle_assert(p: ParsedCommand) -> Result<(), String> {
+    crate::metrics_assert::assert(&p.raw)
+}
+
 fn handle_watch(p: ParsedCommand) -> Result<(), String> {
     crate::metricsql_cmd::watch(&p.raw);
     Ok(())
@@ -831,6 +907,7 @@ pub fn metrics_command(args: &[String]) {
         Some("match") => match_specs(rest),
         Some("groups") => groups_command(rest),
         Some("query") => crate::metricsql_cmd::query(rest),
+        Some("assert") => crate::metrics_assert::assert(rest),
         Some("watch") => crate::metricsql_cmd::watch(rest),
         Some(other) => {
             eprintln!("nmbrs metrics: unknown subcommand '{other}'");
@@ -878,6 +955,11 @@ fn print_metrics_usage() {
     eprintln!("                               expression against the db.");
     eprintln!("                               Run `nmbrs metrics query` with");
     eprintln!("                               no args for full flag list.");
+    eprintln!("  nmbrs metrics assert <expr>   Evaluate a metricsql");
+    eprintln!("                               expression and exit 0 when its");
+    eprintln!("                               result is what was required.");
+    eprintln!("                               Run `nmbrs metrics assert` with");
+    eprintln!("                               no args for its flags.");
     eprintln!("  nmbrs metrics watch  <expr>   Live-update a metricsql");
     eprintln!("                               expression on a polling");
     eprintln!("                               interval. Uses the streaming");

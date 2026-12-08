@@ -822,9 +822,10 @@ fn synthetic_metrics_workload_populates_metric_family() {
 ///
 /// Each metric instance is a distinct (family, op-label)
 /// pair; the test asserts shape (positive values, plausible
-/// bounds, formula-consistent ratios) rather than pinning
-/// the exact last-cycle value, which depends on the op
-/// sequencer's ordering.
+/// bounds) rather than pinning the exact last-cycle value, which
+/// depends on the op sequencer's ordering. What the formulas fix
+/// between families is asserted by the workload's own `metric`
+/// rules.
 #[test]
 fn synthetic_metrics_workload_records_correct_values() {
     let session = SessionDir::new();
@@ -938,21 +939,6 @@ fn synthetic_metrics_workload_records_correct_values() {
         }
     }
 
-    // Counter. step_counter_ops always increments by 1 per
-    // synth_op_kinds execution, so the cumulative count must
-    // be ≥ 1 and ≤ cycle_count (synth_op_kinds runs once per
-    // stanza of the 4-op cycle).
-    for (label, _, count, _, _) in all_instance_samples(&conn, "step_counter_ops") {
-        assert!(
-            count >= 1,
-            "step_counter_ops ({label}): expected ≥1, got {count}"
-        );
-        assert!(
-            count <= 6,
-            "step_counter_ops ({label}): expected ≤6 (cycle_count=6), got {count}"
-        );
-    }
-
     // Histogram. observation = cycle % 100. With 24 total
     // cycles (cycle_count=6, 4 ops, every 4th is
     // synth_op_kinds) the values recorded are at cycles 3, 7,
@@ -973,21 +959,8 @@ fn synthetic_metrics_workload_records_correct_values() {
         );
     }
 
-    // Cross-formula invariant — for instances of forecast_low
-    // and forecast_high writing on the same cycles, the
-    // ratio matches the formula (forecast_high =
-    // latency_curve * 1.1, forecast_low = latency_curve *
-    // 0.9 → forecast_high / forecast_low = 1.1/0.9 ≈ 1.222).
-    let lows = all_instance_samples(&conn, "forecast_low");
-    let highs = all_instance_samples(&conn, "forecast_high");
-    if let (Some((_, low, _, _, _)), Some((_, high, _, _, _))) = (lows.first(), highs.first()) {
-        let ratio = high / low;
-        let expected = 1.1 / 0.9;
-        assert!(
-            (ratio - expected).abs() < 1e-3,
-            "forecast_high / forecast_low = {ratio}, expected ≈ {expected}"
-        );
-    }
+    // The forecasts' ratio and the counter's bounds are the workload's
+    // own `metric` rules (SRD-120), checked by `nmbrs check`.
 }
 
 // ─── SRD-13d Phase 9 §4: wrapper smoke tests under

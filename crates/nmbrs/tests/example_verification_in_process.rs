@@ -106,6 +106,7 @@ async fn concurrent_executions_capture_their_own_output_and_pass_their_checks() 
             again: Vec::new(),
             session_cwd: false,
             check: None,
+            metrics: Vec::new(),
             name: format!("ex{i}"),
             run_args: vec![],
             expects: vec![regex::Regex::new(&format!("ex{i}-1")).unwrap()],

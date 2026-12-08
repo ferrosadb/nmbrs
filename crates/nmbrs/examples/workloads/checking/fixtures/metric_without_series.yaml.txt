@@ -1,0 +1,21 @@
+# A fixture for ../checker_refusals.yaml, not an example to run.
+#
+# Its `metric` rule says what a value must be and not how many series
+# the query returns. A query that returned nothing would then have
+# nothing to fail, so `nmbrs check` refuses the rule until it says
+# `series one`, `series each` or `series none`.
+
+scenarios:
+  default: [a]
+
+phases:
+  a:
+    cycles: 1
+    ops:
+      one:
+        stmt: "never printed"
+
+#@ case unstated
+#@   run
+#@   metric cycles_total
+#@     at-least 1

@@ -195,7 +195,7 @@ pub fn query(args: &[String]) {
 }
 
 /// The reserved matcher that reads a session's series over a phase.
-const PHASE_SAMPLES: &str = nmbrs_metrics::queryapi::phase_samples::LABEL;
+pub(crate) const PHASE_SAMPLES: &str = nmbrs_metrics::queryapi::phase_samples::LABEL;
 
 /// A copy of a context, for a variant that differs in one field.
 fn ctx_fields<'a>(ctx: &EvalContext<'a>) -> EvalContext<'a> {
@@ -212,7 +212,7 @@ fn ctx_fields<'a>(ctx: &EvalContext<'a>) -> EvalContext<'a> {
 
 /// The db's earliest sample timestamp, or `anchor_ms` when it cannot
 /// be found.
-fn earliest_sample(db: &std::path::Path, anchor_ms: i64) -> i64 {
+pub(crate) fn earliest_sample(db: &std::path::Path, anchor_ms: i64) -> i64 {
     match earliest_sample_ts(db) {
         Ok(Some(ts)) => ts,
         _ => anchor_ms,
@@ -262,7 +262,7 @@ struct ParsedArgs {
 /// startup hook repointed the `sessions/latest` symlink at the named session —
 /// which made a read command mutate global state and only worked for sessions
 /// under `sessions/`. Resolving locally works for any path and mutates nothing.
-fn resolve_db(db_flag: Option<PathBuf>, args: &[String]) -> PathBuf {
+pub(crate) fn resolve_db(db_flag: Option<PathBuf>, args: &[String]) -> PathBuf {
     db_flag
         .or_else(|| nmbrs_runtime::session::read_session_dir(args).map(|d| d.join("metrics.db")))
         .unwrap_or_else(nmbrs_runtime::session::latest_metrics_db)
@@ -461,7 +461,7 @@ fn parse_duration_ms(s: &str) -> Result<i64, String> {
 /// One-shot probe for the db's latest sample timestamp. Used
 /// when `--at` is not supplied — defaulting to wall-clock
 /// `now()` would yield empty results against a stale db.
-fn latest_sample_ts(db: &std::path::Path) -> Result<Option<i64>, String> {
+pub(crate) fn latest_sample_ts(db: &std::path::Path) -> Result<Option<i64>, String> {
     let conn = rusqlite::Connection::open_with_flags(
         db,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -526,7 +526,7 @@ fn emit(series: &[Series], latest_only: bool) {
 /// Render a label set as `{k="v",k="v"}`. `__name__` lifts
 /// out as a leading bare token so output reads like the
 /// metricsql syntax users typed in.
-fn format_labels(labels: &[(String, String)]) -> String {
+pub(crate) fn format_labels(labels: &[(String, String)]) -> String {
     let name = labels
         .iter()
         .find(|(k, _)| k == "__name__")

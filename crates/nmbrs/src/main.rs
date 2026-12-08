@@ -28,6 +28,7 @@ mod daemon;
 mod db_merge;
 mod describe;
 mod inspector;
+mod metrics_assert;
 mod metrics_cache;
 mod metrics_cmd;
 mod metricsql_cmd;

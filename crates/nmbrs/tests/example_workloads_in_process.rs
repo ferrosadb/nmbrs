@@ -44,7 +44,8 @@ use nmbrs_runtime::readouts::builtins::session_summary::labeled_phase_rollup;
 use nmbrs_runtime::runner::{ExecutionSpec, run_executions};
 use nmbrs_tui::state::{EntryKind, PhaseStatus, PhaseSummary, RunState};
 use nmbrs_workload::verify::{
-    VerifyCase, VerifyPlan, VerifySummary, check_case_output, collect_workload_files,
+    VerifyCase, VerifyPlan, VerifySummary, check_case_metrics, check_case_output,
+    collect_workload_files,
 };
 
 struct TempDir {
@@ -170,7 +171,9 @@ struct Pending {
 /// predicate so `verify_directive_parity_with_walker` (default mix) can pin
 /// it against the directive grammar.
 fn is_sequenced(case: &VerifyCase) -> bool {
-    case.session_cwd || !case.again.is_empty()
+    // A `metric` rule reads the session's store, so its case has a
+    // session of its own (SRD-120 §5).
+    case.session_cwd || !case.again.is_empty() || !case.metrics.is_empty()
 }
 
 /// A `check <path>` case, in process: the fixture's rules are read as
@@ -478,7 +481,17 @@ async fn verify_examples_in_process(
         );
         parts.push(rollup);
         let combined = parts.join("\n");
-        match check_case_output(&p.case, &combined, last_ok, false) {
+        // What the case measured is read from its own store by the
+        // binary's `metrics assert`, as the subprocess walker reads it.
+        let store = if p.case.session_cwd {
+            case_dir.join("sessions").join("latest").join("metrics.db")
+        } else {
+            case_dir.join("s").join("metrics.db")
+        };
+        let binary = std::path::Path::new(env!("CARGO_BIN_EXE_nmbrs"));
+        match check_case_output(&p.case, &combined, last_ok, false)
+            .and_then(|()| check_case_metrics(binary, &case_dir, &p.case, &store))
+        {
             Ok(()) => summary.passed += 1,
             Err(e) => summary.failures.push(format!("{}: {e}", p.label)),
         }
@@ -605,6 +618,7 @@ ops: { t: { stmt: \"X\" } }\n\
             again: _,
             session_cwd: _,
             check: _,
+            metrics: _,
             expects: _,
             expect_fails: _,
             timeout: _,
