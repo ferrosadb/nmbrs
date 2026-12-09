@@ -5,6 +5,12 @@
 t = "test --release"
 b = "build --release"
 in = "install --path crates/nmbrs"
+# The same, with both CQL engines: the default scylla engine and the
+# cassandra-cpp engine, which a secure connect bundle needs. Links the
+# static libcassandra under crates/nmbrs-adapter-cql/target/sysroot
+# (see the [env] entries below; `bash crates/nmbrs-adapter-cql/build.sh
+# driver` makes it).
+in-all = "install --path crates/nmbrs --features all-engines"
 # The release gate (docs/guide/releasing.md), both through `xtask`.
 # `cargo ws-check` runs every check a release must pass against the tree as
 # it stands; `cargo ws-check --quick` packs the crates without building them
