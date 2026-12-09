@@ -3571,8 +3571,26 @@ pub(crate) fn save_pretui_termios() {
     // restore.
     let mut t: libc::termios = unsafe { std::mem::zeroed() };
     let rc = unsafe { libc::tcgetattr(libc::STDERR_FILENO, &mut t) };
-    if rc == 0 {
-        let _ = PRETUI_TERMIOS.set(t);
+    if rc == 0 && PRETUI_TERMIOS.set(t).is_ok() {
+        // The first save also arranges for the saved state to be put
+        // back whenever the process exits. Signals and panics have
+        // their own restores; this covers `std::process::exit` from
+        // anywhere, which runs no destructors and would otherwise
+        // leave the user's shell in raw mode.
+        unsafe {
+            libc::atexit(restore_pretui_termios_at_exit);
+        }
+    }
+}
+
+/// Put the terminal back as it was before the display changed it.
+/// Registered with `atexit`, so it runs on every normal process exit.
+#[cfg(unix)]
+extern "C" fn restore_pretui_termios_at_exit() {
+    if let Some(t) = PRETUI_TERMIOS.get() {
+        unsafe {
+            libc::tcsetattr(libc::STDERR_FILENO, libc::TCSANOW, t);
+        }
     }
 }
 

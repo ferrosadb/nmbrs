@@ -117,6 +117,33 @@ pub enum WatcherSignal {
     Key(crossterm::event::KeyEvent),
 }
 
+/// Put the terminal in the mode line output with a key watcher needs:
+/// input raw, so single keys arrive unechoed and unbuffered, and
+/// output still processed, so a line feed returns the carriage.
+///
+/// Raw mode as crossterm sets it also turns output processing off.
+/// Line mode has no use for that, and it makes every writer that does
+/// not know about it print a staircase: a direct `eprintln!`, a panic
+/// message, a native driver's own log lines. Leaving output processing
+/// on is the one place that covers all of them. The full-screen
+/// display does not go through here; it owns every cell it writes.
+pub(crate) fn enable_key_input_mode() -> std::io::Result<()> {
+    crossterm::terminal::enable_raw_mode()?;
+    #[cfg(unix)]
+    {
+        // `spawn` has checked that stdin is the terminal.
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut t) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        t.c_oflag |= libc::OPOST | libc::ONLCR;
+        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &t) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Handle the supervisor holds while the watcher is running.
 /// Dropping (or calling `shutdown`) tears the thread down,
 /// disables raw mode, and stops keystroke delivery.
@@ -157,7 +184,7 @@ impl KeyWatcher {
         // while the tty is still in raw mode, stair-stepping every line (`\n`
         // with no `\r`). Idempotent with the full TUI's identical call.
         crate::app::install_tui_panic_hook();
-        if let Err(e) = crossterm::terminal::enable_raw_mode() {
+        if let Err(e) = enable_key_input_mode() {
             eprintln!("key_watcher: enable_raw_mode failed: {e} — toggle disabled");
             return None;
         }

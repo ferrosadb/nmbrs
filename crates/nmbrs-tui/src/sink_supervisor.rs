@@ -286,7 +286,7 @@ fn run_supervision(
                                 // Execution resumes here when `fg`
                                 // delivers SIGCONT. Re-arm the
                                 // terminal for keystroke detection.
-                                let _ = crossterm::terminal::enable_raw_mode();
+                                let _ = crate::key_watcher::enable_key_input_mode();
                             }
                         }
                         WatcherSignal::Redraw => {

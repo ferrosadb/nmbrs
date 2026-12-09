@@ -1342,7 +1342,7 @@ impl SessionHost {
                     .unwrap_or_else(crate::session::latest_session_dir);
                 crate::session::Session::reattach(prior_dir, scenario_for_session)
             }
-            _ => crate::session::Session::new_with_args(scenario_for_session, &args),
+            _ => crate::session::Session::new_with_args(scenario_for_session, &args)?,
         };
         let session_log_path = session.output_dir.join("session.log");
         if let Err(e) = crate::observer::set_log_file(&session_log_path) {

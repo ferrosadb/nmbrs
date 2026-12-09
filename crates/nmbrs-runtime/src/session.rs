@@ -1404,7 +1404,12 @@ impl Session {
     /// pass an empty slice to get env-only resolution. The
     /// session carries only `session=<id>` identity; per-execution
     /// workload/scenario live on the [`Execution`] tier.
-    pub fn new_with_args(session_name: &str, args: &[String]) -> Self {
+    ///
+    /// A session directory that cannot be used is an error returned
+    /// to the caller, not a message printed here: by the time a
+    /// session is made the display may own the terminal, and what is
+    /// reported has to go through the run's one error path.
+    pub fn new_with_args(session_name: &str, args: &[String]) -> Result<Self, String> {
         let timestamp = format_timestamp();
         let auto_id = format!("{session_name}_{timestamp}");
 
@@ -1421,8 +1426,8 @@ impl Session {
         if session_dir_has_prior_artifacts(&output_dir) {
             match spec.reuse {
                 SessionReuse::Error => {
-                    eprintln!(
-                        "error: session directory {} already contains artifacts \
+                    return Err(format!(
+                        "session directory {} already contains artifacts \
                          (metrics.db / session.log / checkpoint.jsonl).\n  \
                          Pick a reuse policy:\n    \
                          --session-reuse=restart  (wipe artifacts, fresh run)\n    \
@@ -1431,8 +1436,7 @@ impl Session {
                          Or pick a different path via --session, --logs-dir, \
                          --session-path, or NMBRS_SESSION_PATH env.",
                         output_dir.display(),
-                    );
-                    std::process::exit(2);
+                    ));
                 }
                 SessionReuse::Restart => {
                     for marker in [
@@ -1460,13 +1464,12 @@ impl Session {
                     );
                 }
                 SessionReuse::Resume => {
-                    eprintln!(
-                        "error: --session-reuse=resume requires --resume to actually \
+                    return Err(format!(
+                        "--session-reuse=resume requires --resume to actually \
                          continue the prior session. Add --resume (or --resume-latest) \
                          to your command line. Path: {}",
                         output_dir.display(),
-                    );
-                    std::process::exit(2);
+                    ));
                 }
             }
         }
@@ -1552,20 +1555,12 @@ impl Session {
         // nodes" and polydat/src/nodes/runtime_context.rs.
         crate::polydat_nodes::runtime_context::set_session_root(component.clone());
 
-        Self {
+        Ok(Self {
             id,
             output_dir,
             component,
             metrics_query: Mutex::new(None),
-        }
-    }
-
-    /// Backward-compat shim for callers that don't have CLI
-    /// args handy. Equivalent to
-    /// `Session::new_with_args(session_name, &[])` — resolves
-    /// the session directory from the environment only.
-    pub fn new(session_name: &str) -> Self {
-        Self::new_with_args(session_name, &[])
+        })
     }
 
     /// Re-attach to a prior session — reuse its directory, id,
@@ -1882,7 +1877,7 @@ mod tests {
         let _root_guard = crate::polydat_nodes::runtime_context::session_root_test_guard();
         let _g = env_test_lock();
         clear_session_env();
-        let session = Session::new("fknn_rampup");
+        let session = Session::new_with_args("fknn_rampup", &[]).expect("a fresh session");
         assert!(session.id.starts_with("fknn_rampup_"), "id: {}", session.id);
         let expected_root = default_sessions_root();
         assert!(
@@ -1901,7 +1896,7 @@ mod tests {
         let _root_guard = crate::polydat_nodes::runtime_context::session_root_test_guard();
         let _g = env_test_lock();
         clear_session_env();
-        let session = Session::new("smoke");
+        let session = Session::new_with_args("smoke", &[]).expect("a fresh session");
         assert!(session.metrics_path().ends_with("metrics.db"));
         assert!(session.profiler_path("").ends_with("flamegraph.svg"));
         assert!(
