@@ -25,6 +25,11 @@
 //! In-process, so the adapter / GK inventory the examples use is
 //! force-linked (this binary isn't `nmbrs`).
 
+// Every adapter the `nmbrs` binary links that an example can run
+// without a service (`run.rs` has the binary's list; `cql` needs a
+// database and `http` an endpoint, and no example uses them).
+extern crate nmbrs_adapter_host;
+extern crate nmbrs_adapter_logfile;
 extern crate nmbrs_adapter_plotter;
 extern crate nmbrs_adapter_stdout;
 extern crate nmbrs_adapter_testkit;

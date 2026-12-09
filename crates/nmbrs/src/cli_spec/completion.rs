@@ -195,4 +195,34 @@ mod tests {
             "subcommand names still complete on the hybrid, got {got:?}"
         );
     }
+
+    /// `nmbrs metrics assert` (SRD-120) hands its arguments to its own
+    /// reader, so what tab offers comes only from the flags the spec
+    /// declares for it: the subcommand's name, every option of a rule,
+    /// and the modes `--phase-samples` takes.
+    #[test]
+    fn metrics_assert_completes_its_rule_options() {
+        let tree = build_command_tree(&crate::cli_spec::root::root());
+        let got = veks_completion::complete(&tree, &["nmbrs", "metrics", "ass"]);
+        assert!(got.iter().any(|c| c == "assert"), "got {got:?}");
+        let got = veks_completion::complete(&tree, &["nmbrs", "metrics", "assert", "--"]);
+        for flag in [
+            "--series",
+            "--is",
+            "--within",
+            "--at-least",
+            "--at-most",
+            "--phase",
+            "--phase-samples",
+            "--parse-only",
+            "--db",
+        ] {
+            assert!(got.iter().any(|c| c == flag), "{flag} missing from {got:?}");
+        }
+        let got = veks_completion::complete(
+            &tree,
+            &["nmbrs", "metrics", "assert", "--phase-samples", "w"],
+        );
+        assert!(got.iter().any(|c| c == "within"), "got {got:?}");
+    }
 }

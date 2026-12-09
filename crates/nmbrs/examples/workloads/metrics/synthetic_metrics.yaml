@@ -150,11 +150,20 @@ params:
 #
 # step_counter_ops goes up by one each time its op runs, which is
 # once per stanza: at least once, and no more than cycle_count times.
+#
+# latency_window is latency_curve * 1.05. The first is a wire of the
+# op's own program (its formula is promoted into the op's bindings)
+# and the second is the phase's, both read through one op, so their
+# ratio holds only when each op reads its own program (SRD-121).
 #@ case the_run_measures_what_its_formulas_say
 #@   run
 #@   expect completed, 0 failed
 #@   metric forecast_high / ignoring(family) forecast_low
 #@     is 1.2222
+#@     within 0.001
+#@     series one
+#@   metric latency_window / ignoring(family) latency_curve_ms
+#@     is 1.05
 #@     within 0.001
 #@     series one
 #@   metric step_counter_ops
