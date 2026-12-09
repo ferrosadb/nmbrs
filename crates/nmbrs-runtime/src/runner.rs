@@ -1830,6 +1830,10 @@ async fn run_execution(
     // Also covers the inline (`op=`) path that loaded empty params.
     workload.params = overlay_cli_params(std::mem::take(&mut workload.params), &params);
 
+    // SRD-122: the workload's text is stored with the session, so it may
+    // not give a secret param a value.
+    crate::secret_params::check_workload_defaults(&workload.param_defaults)?;
+
     // Unification: the scenario-tree executor is the sole
     // execution path. Workloads that arrive without an
     // explicit `phases:` block (the `op=` inline form, the
@@ -1978,6 +1982,7 @@ async fn run_execution(
     // declared surface independent of CLI overlays, which is
     // what the closed-vocabulary check needs. Skipped entirely
     // when no CLI vocabulary is installed (library/test driver).
+    crate::secret_params::check_declarations()?;
     if let Some(cli_params) = known_params() {
         let adapter_params = registered_adapter_params();
         let all_known: Vec<&str> = cli_params
@@ -2588,11 +2593,15 @@ async fn run_execution(
     // `disposition` stay NULL until the shutdown-flush guard updates
     // them. `scope` is non-NULL only under refine.
     {
-        let mut cli_keys: Vec<&String> = params.keys().collect();
+        // SRD-122: what is written down is the recordable form of the
+        // params, in which a secret's value is replaced.
+        let recorded_cli = crate::secret_params::recordable(&params);
+        let recorded_params = crate::secret_params::recordable(&merged_params);
+        let mut cli_keys: Vec<&String> = recorded_cli.keys().collect();
         cli_keys.sort();
         let cli_text: String = cli_keys
             .iter()
-            .filter_map(|k| params.get(*k).map(|v| format!("{k}={v}")))
+            .filter_map(|k| recorded_cli.get(*k).map(|v| format!("{k}={v}")))
             .collect::<Vec<_>>()
             .join("\n");
         let scope_for_row: Option<&str> = if refine_requested {
@@ -2619,11 +2628,12 @@ async fn run_execution(
                         .as_secs()
                 ),
             );
-            for (k, v) in &merged_params {
+            for (k, v) in &recorded_params {
                 r.set_execution_metadata(&sid, exec_id, &format!("param.{k}"), v);
             }
-            // Reproducibility: the metrics db alone re-creates the run
-            // (raw workload YAML + verbatim CLI params).
+            // Reproducibility: the metrics db re-creates the run from
+            // the raw workload YAML and the CLI params, given again
+            // whatever secrets the run was given.
             if let Some(yaml) = workload_source_text.as_deref() {
                 r.set_execution_metadata(&sid, exec_id, "workload_yaml", yaml);
             }

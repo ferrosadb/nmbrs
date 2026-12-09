@@ -879,6 +879,7 @@ inventory::submit! {
     nmbrs_runtime::adapter::AdapterRegistration {
         name: "plotter",
         known_params: || &["mode", "fade", "lanes", "render", "width", "height", "no_color"],
+        secret_params: || &[],
         display_preference: |_params| nmbrs_runtime::adapter::DisplayPreference::Off,
         supported_controls: || &[],
         create: |params| Box::pin(async move {

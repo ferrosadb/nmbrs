@@ -21,6 +21,8 @@ use cass::LendingIterator;
 use cassandra_cpp as cass;
 
 mod binder_meta;
+#[cfg(test)]
+mod bundle_tests;
 mod fragments;
 #[cfg(test)]
 mod fragments_live;
@@ -78,7 +80,7 @@ fn apply_log_level_once(params: &HashMap<String, String>) -> Result<(), String> 
 }
 
 use crate::common::statement_text::{resolve_structural_and_mark_remaining, structural_value};
-use crate::common::{CqlConfig, CqlConsistency, STMT_FIELD_NAMES, bind_scalar};
+use crate::common::{CqlConfig, CqlConsistency, CqlEndpoint, STMT_FIELD_NAMES, bind_scalar};
 use nmbrs_runtime::adapter::{
     AdapterError, DriverAdapter, ExecutionError, OpDispenser, OpResult, ResultBody,
 };
@@ -472,12 +474,25 @@ impl CqlAdapter {
     pub async fn connect(config: &CqlConfig) -> Result<Self, String> {
         config.announce_connect("cassandra-cpp");
         let mut cluster = cass::Cluster::default();
-        cluster
-            .set_contact_points(&config.hosts)
-            .map_err(|e| format!("set contact points: {e}"))?;
-        cluster
-            .set_port(config.port)
-            .map_err(|e| format!("set port: {e}"))?;
+        match &config.endpoint {
+            CqlEndpoint::Contact { hosts, port } => {
+                cluster
+                    .set_contact_points(hosts)
+                    .map_err(|e| format!("set contact points: {e}"))?;
+                cluster
+                    .set_port(*port)
+                    .map_err(|e| format!("set port: {e}"))?;
+            }
+            // The driver reads the bundle for its TLS material and
+            // finds its contact points through it; it refuses contact
+            // points set beside one.
+            CqlEndpoint::Bundle(path) => {
+                let path = path.to_string_lossy();
+                cluster
+                    .set_cloud_secure_connection_bundle(&path)
+                    .map_err(|e| format!("secure connect bundle '{path}': {e}"))?;
+            }
+        }
         if let (Some(u), Some(p)) = (&config.username, &config.password) {
             cluster
                 .set_credentials(u, p)
@@ -2213,14 +2228,16 @@ inventory::submit! {
                 .map_err(|e| format!("CQL connection failed: {e}"))
         }),
         known_params: || &[
-            "hosts", "host", "port", "keyspace", "connect_keyspace", "consistency",
-            "username", "password", "timeout", "request_timeout_ms",
+            "hosts", "host", "port", "secure_connect_bundle",
+            "keyspace", "connect_keyspace", "consistency",
+            "username", "password", "password_file", "timeout", "request_timeout_ms",
             "connect_timeout", "request_timeout",
             "reconnect_base_delay", "reconnect_max_delay",
             "heartbeat_interval", "connection_idle_timeout",
             "cassandra_log_level",
             "trace_rate", "trace_log",
         ],
+        secret_params: || &["password"],
     }
 }
 

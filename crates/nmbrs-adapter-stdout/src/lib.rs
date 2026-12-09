@@ -1277,6 +1277,7 @@ inventory::submit! {
     nmbrs_runtime::adapter::AdapterRegistration {
         name: "stdout",
         known_params: || &["filename", "format", "separator", "header", "color", "fields"],
+        secret_params: || &[],
         display_preference: |params| {
             // Writing op output to the console conflicts with the TUI
             // (the dashboard would mangle/staircase the raw lines), so

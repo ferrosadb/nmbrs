@@ -53,6 +53,11 @@ pub struct Workload {
     /// ad-hoc CLI params.
     #[serde(default)]
     pub declared_params: Vec<String>,
+    /// The workload YAML's own `params:` values, as written, before any
+    /// command-line or environment value replaces them. This is what the
+    /// workload's text says, which is what a session stores (SRD-122).
+    #[serde(default)]
+    pub param_defaults: HashMap<String, String>,
     /// Unified report block (SRD-46): plots and tables under one
     /// schema with figure enumeration, palette/style cascade, and
     /// declaration-order rendering. Replaces the separate

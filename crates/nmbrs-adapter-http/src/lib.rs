@@ -984,6 +984,7 @@ inventory::submit! {
     nmbrs_runtime::adapter::AdapterRegistration {
         name: "http",
         known_params: || &["base_url", "host", "timeout"],
+        secret_params: || &[],
         display_preference: |_params| nmbrs_runtime::adapter::DisplayPreference::Auto,
         supported_controls: || &[],
         create: |params| Box::pin(async move {

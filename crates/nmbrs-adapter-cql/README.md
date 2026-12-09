@@ -41,10 +41,12 @@ Durations are strings like `60s` or `500ms`, or a bare number of seconds.
 | `cqldriver` | lowest rank | `scylla` or `cassandra-cpp`. |
 | `hosts` (alias `host`) | `127.0.0.1` | Contact points, separated by commas. |
 | `port` | `9042` | |
+| `secure_connect_bundle` | none | Path of a secure connect bundle zip, for a managed database that is reached through one. Takes the place of `hosts` and `port`, which are refused beside it. cassandra-cpp only; the scylla engine refuses it. See [Secure connect bundles](#secure-connect-bundles). |
 | `keyspace` | none | Keyspace for the session. |
 | `connect_keyspace` | | Overrides `keyspace` for the connection only. Use `connect_keyspace=""` to connect without a keyspace (for DDL) while `{keyspace}` in statements still takes the `keyspace` param. |
 | `consistency` | `LOCAL_ONE` | Default consistency: `ANY`, `ONE`, `TWO`, `THREE`, `QUORUM`, `ALL`, `LOCAL_QUORUM`, `EACH_QUORUM`, `LOCAL_ONE`. |
-| `username`, `password` | none | Authentication. |
+| `username`, `password` | none | Authentication. Both or neither. The password's value is never written to the session; `<secret>` is recorded in its place. A workload file may not give `password` a value. |
+| `password_file` | none | A file whose content is the password, less one trailing line ending. Use in place of `password` to keep the secret off the command line. The path is recorded, the content is not. |
 | `timeout` / `request_timeout` | `12s` | Default request timeout (duration). `request_timeout` wins over `timeout`. |
 | `request_timeout_ms` | `12000` | The same setting in milliseconds. Used only when neither duration form is set. |
 | `connect_timeout` | `5s` | Timeout for establishing connections. |
@@ -54,6 +56,32 @@ Durations are strings like `60s` or `500ms`, or a bare number of seconds.
 | `trace_rate` | `0` | Fraction of ops (0.0 to 1.0) that request server-side tracing. This sets the starting value of the `cql_trace_rate` dynamic control. cassandra-cpp only. |
 | `trace_log` | session directory | Path of the trace output file. cassandra-cpp only. |
 | `cassandra_log_level` | | cassandra-cpp driver log level: `DISABLED`, `CRITICAL`, `ERROR`, `WARN`, `INFO`, `DEBUG`, `TRACE`. |
+
+### Secure connect bundles
+
+A managed database of the Astra kind is reached through a secure connect
+bundle: a zip the service issues, holding the client certificate, the CA and
+the address to connect to. Give its path, and the database token as the
+password:
+
+```
+nmbrs run workload=examples/cql/secure_connect_bundle \
+  secure_connect_bundle=/path/to/scb.zip \
+  username=token password_file=/path/to/token \
+  keyspace=default_keyspace
+```
+
+That example makes a table in a keyspace that exists, writes and reads a few
+rows, and drops the table.
+
+- The bundle supplies the endpoints. `hosts` or `port` beside it is refused.
+  A workload that declares `host` for its own use still runs; the log says
+  that the session did not use it.
+- The path must name a readable file, or the run is refused before any phase.
+- Only the cassandra-cpp engine takes a bundle, so the binary must be built
+  with `--features all-engines` or `engine-cassandra-cpp`.
+- Such a service makes keyspaces through its own console and refuses
+  `CREATE KEYSPACE` over CQL. Create the keyspace there first.
 
 ### Op fields
 

@@ -26,8 +26,10 @@
 //! force-linked (this binary isn't `nmbrs`).
 
 // Every adapter the `nmbrs` binary links that an example can run
-// without a service (`run.rs` has the binary's list; `cql` needs a
-// database and `http` an endpoint, and no example uses them).
+// without a service (`run.rs` has the binary's list; `http` needs an
+// endpoint and no example uses it). `cql` is here for the example
+// whose cases the adapter refuses before it opens a session.
+extern crate nmbrs_adapter_cql;
 extern crate nmbrs_adapter_host;
 extern crate nmbrs_adapter_logfile;
 extern crate nmbrs_adapter_plotter;

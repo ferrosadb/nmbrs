@@ -79,6 +79,7 @@ inventory::submit! {
     AdapterRegistration {
         name: "cql",
         known_params: || &[CQL_DRIVER_PARAM],
+        secret_params: || &[],
         display_preference: |_params| DisplayPreference::Auto,
         supported_controls: cql_supported_controls,
         create: |params| Box::pin(instantiate_with_driver("cql", CQL_DRIVER_PARAM, params)),

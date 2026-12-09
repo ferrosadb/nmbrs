@@ -51,7 +51,7 @@
 //! only by the synthetic mock resource in tests until then.
 
 use std::any::Any;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -89,6 +89,11 @@ pub struct ResourceKey {
     /// Identity-bearing param values, sorted so equality is
     /// independent of insertion order.
     pub fields: BTreeMap<String, String>,
+    /// The names in [`Self::fields`] whose values are secrets, as the
+    /// adapter said when it added them ([`Self::with_secret`]). A
+    /// secret takes part in identity like any field and is never
+    /// printed (SRD-122).
+    pub secret: BTreeSet<String>,
 }
 
 impl ResourceKey {
@@ -98,7 +103,19 @@ impl ResourceKey {
         Self {
             adapter: adapter.into(),
             fields: BTreeMap::new(),
+            secret: BTreeSet::new(),
         }
+    }
+
+    /// Set or replace one identity-bearing field whose value is a
+    /// secret, returning `self` for chaining. The field distinguishes
+    /// instances as any other does; [`Self::fmt_for_log`] prints `***`
+    /// for it and [`Self::render_key`] a digest.
+    pub fn with_secret(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        let key = key.into();
+        self.secret.insert(key.clone());
+        self.fields.insert(key, value.into());
+        self
     }
 
     /// Set or replace the value for one identity-bearing
@@ -124,9 +141,8 @@ impl ResourceKey {
             first = false;
             s.push_str(k);
             s.push('=');
-            // Don't log secrets. Adapters can prefix
-            // sensitive fields with `_secret_` to redact.
-            if k.starts_with("_secret_") || k == "password" {
+            // A secret is one the adapter added with `with_secret`.
+            if self.secret.contains(k) {
                 s.push_str("***");
             } else {
                 s.push_str(v);
@@ -142,7 +158,7 @@ impl ResourceKey {
     /// this rendering is **identity-preserving**: two keys that differ
     /// only in an identity-bearing field (e.g. `password`) MUST render to
     /// different strings or they would collide in the accessor. A secret
-    /// field (`password`, `_secret_*`) contributes a SHA-256 digest of its
+    /// field ([`Self::with_secret`]) contributes a SHA-256 digest of its
     /// value rather than the value itself, so the fingerprint keeps its
     /// identity without ever carrying the cleartext into a kernel binding
     /// or a diagnostic. The `BTreeMap` makes the field order
@@ -164,7 +180,7 @@ impl ResourceKey {
             first = false;
             s.push_str(k);
             s.push('=');
-            if k.starts_with("_secret_") || k == "password" {
+            if self.secret.contains(k) {
                 use sha2::{Digest, Sha256};
                 let digest = Sha256::digest(v.as_bytes());
                 s.push_str("sha256:");
@@ -1842,14 +1858,23 @@ mod tests {
     }
 
     #[test]
-    fn key_log_format_redacts_password() {
+    fn key_log_format_hides_a_field_added_as_secret() {
         let k = ResourceKey::new("cql")
             .with("hosts", "h1")
-            .with("password", "hunter2");
+            .with_secret("password", "hunter2");
         let s = k.fmt_for_log();
         assert!(s.contains("hosts=h1"));
         assert!(s.contains("password=***"), "got: {s}");
         assert!(!s.contains("hunter2"));
+        assert!(!k.render_key().contains("hunter2"));
+    }
+
+    /// SRD-122 S1: the adapter says a field is secret; its name does
+    /// not.
+    #[test]
+    fn a_field_is_not_secret_for_being_named_password() {
+        let k = ResourceKey::new("x").with("password", "plain");
+        assert!(k.fmt_for_log().contains("password=plain"));
     }
 
     #[test]
@@ -2474,10 +2499,10 @@ mod tests {
         // deliberately collides; `render_key()` must not.
         let a = ResourceKey::new("cql")
             .with("hosts", "h1")
-            .with("password", "p1");
+            .with_secret("password", "p1");
         let b = ResourceKey::new("cql")
             .with("hosts", "h1")
-            .with("password", "p2");
+            .with_secret("password", "p2");
         assert_eq!(
             a.fmt_for_log(),
             b.fmt_for_log(),
@@ -2495,7 +2520,7 @@ mod tests {
         );
         // BTreeMap makes field order irrelevant to the rendering.
         let c = ResourceKey::new("cql")
-            .with("password", "p1")
+            .with_secret("password", "p1")
             .with("hosts", "h1");
         assert_eq!(
             a.render_key(),

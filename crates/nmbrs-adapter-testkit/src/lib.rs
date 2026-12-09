@@ -911,6 +911,7 @@ inventory::submit! {
             "result-capacity", "result-overload",
             "result-throw-at", "result-throw-name",
         ],
+        secret_params: || &[],
         display_preference: |_params| nmbrs_runtime::adapter::DisplayPreference::Auto,
         supported_controls: || &[],
         create: |params| Box::pin(async move {

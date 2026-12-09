@@ -887,6 +887,10 @@ pub struct AdapterRegistration {
     pub name: &'static str,
     /// Extra param names this adapter accepts (for CLI validation).
     pub known_params: fn() -> &'static [&'static str],
+    /// The params among [`Self::known_params`] whose values are secrets
+    /// (SRD-122). Their values are never written down; `|| &[]` for an
+    /// adapter with none.
+    pub secret_params: fn() -> &'static [&'static str],
     /// Display preference for TUI activation. Checked at startup before
     /// any adapter is constructed — no connection overhead. Takes the
     /// run params so an adapter whose terminal use depends on config can
@@ -1008,6 +1012,7 @@ pub fn registered_adapter_params() -> Vec<&'static str> {
 ///         default_rank: 200,
 ///         create: |params| Box::pin(async move { ... }),
 ///         known_params: || &["hosts", "port", ...],
+///         secret_params: || &["password"],
 ///     }
 /// }
 /// ```
@@ -1033,6 +1038,10 @@ pub struct DriverImpl {
     /// Driver-specific param names — unioned into the
     /// adapter's known-params surface for CLI validation.
     pub known_params: fn() -> &'static [&'static str],
+    /// The params among [`Self::known_params`] whose values are secrets
+    /// (SRD-122). Their values are never written down; `|| &[]` for a
+    /// driver with none.
+    pub secret_params: fn() -> &'static [&'static str],
 }
 
 inventory::collect!(DriverImpl);

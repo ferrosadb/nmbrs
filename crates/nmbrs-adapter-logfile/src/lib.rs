@@ -63,6 +63,7 @@ inventory::submit! {
     nmbrs_runtime::adapter::AdapterRegistration {
         name: ADAPTER,
         known_params: || &[],
+        secret_params: || &[],
         // The adapter writes nothing to the console.
         display_preference: |_| DisplayPreference::Auto,
         supported_controls: || &[],

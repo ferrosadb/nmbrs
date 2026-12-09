@@ -419,6 +419,7 @@ pub fn parse_workload(
         phases,
         phase_order,
         declared_params,
+        param_defaults: yaml_params,
         stop_when,
         report,
         report_warnings,

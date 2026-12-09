@@ -19,8 +19,11 @@ use std::collections::HashMap;
 /// drives every engine identically.
 #[derive(Debug, Clone)]
 pub struct CqlConfig {
-    pub hosts: String,
-    pub port: u16,
+    /// Where the session connects.
+    pub endpoint: CqlEndpoint,
+    /// A `host` param given beside a secure connect bundle. The
+    /// session does not use it; the announcement says so.
+    pub host_not_used: Option<String>,
     /// Keyspace to connect to. Empty means connect without a
     /// keyspace (required for the initial CREATE KEYSPACE DDL).
     /// The `{keyspace}` bind point in op templates resolves from
@@ -89,8 +92,11 @@ pub struct CqlConfig {
 impl Default for CqlConfig {
     fn default() -> Self {
         Self {
-            hosts: "127.0.0.1".into(),
-            port: 9042,
+            endpoint: CqlEndpoint::Contact {
+                hosts: DEFAULT_HOSTS.into(),
+                port: DEFAULT_PORT,
+            },
+            host_not_used: None,
             keyspace: String::new(),
             consistency: CqlConsistency::LocalOne,
             username: None,
@@ -114,12 +120,21 @@ impl CqlConfig {
     /// run that reaches a target names it in the log, including a
     /// `dryrun=` level that opens sessions without executing ops, so
     /// which target was touched is never a matter of inference.
+    ///
+    /// `host_not_used` is a `host` param given beside a secure connect
+    /// bundle: the session does not use it, and says so here.
     pub fn announce_connect(&self, engine: &str) {
+        if let Some(host) = &self.host_not_used {
+            nmbrs_runtime::diag!(
+                nmbrs_runtime::observer::LogLevel::Warn,
+                "cql: `host={host}` is not used for the session, which connects \
+                 through a secure connect bundle"
+            );
+        }
         nmbrs_runtime::diag!(
             nmbrs_runtime::observer::LogLevel::Info,
-            "cql: opening a session to hosts={} port={} keyspace={} ({engine} engine)",
-            self.hosts,
-            self.port,
+            "cql: opening a session {} keyspace={} ({engine} engine)",
+            self.endpoint.announced(),
             self.keyspace
         );
     }
@@ -148,17 +163,22 @@ impl CqlConfig {
     /// same cluster gets two independent sessions (one per
     /// driver library).
     pub fn to_resource_key(&self, driver_name: &str) -> nmbrs_runtime::resource_pool::ResourceKey {
-        nmbrs_runtime::resource_pool::ResourceKey::new("cql")
-            .with("driver", driver_name)
-            .with("hosts", &self.hosts)
-            .with("port", self.port.to_string())
-            .with("keyspace", &self.keyspace)
+        let key = nmbrs_runtime::resource_pool::ResourceKey::new("cql").with("driver", driver_name);
+        let key = match &self.endpoint {
+            CqlEndpoint::Contact { hosts, port } => {
+                key.with("hosts", hosts).with("port", port.to_string())
+            }
+            CqlEndpoint::Bundle(path) => {
+                key.with(SECURE_CONNECT_BUNDLE_PARAM, path.to_string_lossy())
+            }
+        };
+        key.with("keyspace", &self.keyspace)
             // Auth identity is part of the instance —
             // changing the username produces a different
-            // logical session. The key's `fmt_for_log`
-            // redacts `password` automatically.
+            // logical session. The password is a secret
+            // field: part of identity, never printed.
             .with("username", self.username.as_deref().unwrap_or(""))
-            .with("password", self.password.as_deref().unwrap_or(""))
+            .with_secret("password", self.password.as_deref().unwrap_or(""))
     }
 
     /// Parse from workload params. Errors are returned as user-
@@ -172,25 +192,28 @@ impl CqlConfig {
     /// |-------|---------|-------|
     /// | `hosts` / `host` | `127.0.0.1` | comma-separated contact points |
     /// | `port` | `9042` | |
+    /// | `secure_connect_bundle` | none | a secure connect bundle zip, in place of `hosts` and `port` |
     /// | `keyspace` | `""` | use `connect_keyspace=""` to force no keyspace |
     /// | `connect_keyspace` | (overrides `keyspace`) | escape hatch for DDL phases |
     /// | `consistency` | `LOCAL_ONE` | see [`CqlConsistency::parse`] for valid values |
     /// | `username`, `password` | none | both required for auth |
+    /// | `password_file` | none | a file holding the password, in place of `password` |
     /// | `request_timeout_ms` | `12000` | per-request timeout (ms escape hatch) |
     /// | `request_timeout` / `timeout` | `12000ms` | per-request timeout (timeval) |
     /// | `connect_timeout` | `5000ms` | connection-establishment timeout (timeval) |
     /// | `reconnect_base_delay` | `2000ms` | exponential-reconnect base delay (timeval) |
     /// | `reconnect_max_delay` | `600000ms` | exponential-reconnect max delay (timeval) |
     pub fn from_params(params: &HashMap<String, String>) -> Result<Self, String> {
-        let mut config = Self::default();
-        if let Some(v) = params.get("hosts").or_else(|| params.get("host")) {
-            config.hosts = v.clone();
-        }
-        if let Some(v) = params.get("port") {
-            config.port = v
-                .parse()
-                .map_err(|_| format!("invalid port value '{v}' — expected an integer"))?;
-        }
+        let endpoint = CqlEndpoint::from_params(params)?;
+        let host_not_used = match &endpoint {
+            CqlEndpoint::Bundle(_) => params.get("host").filter(|v| !v.is_empty()).cloned(),
+            CqlEndpoint::Contact { .. } => None,
+        };
+        let mut config = Self {
+            endpoint,
+            host_not_used,
+            ..Self::default()
+        };
         // connect_keyspace overrides keyspace for the driver
         // connection, leaving {keyspace} in op templates to
         // resolve from workload params.
@@ -208,11 +231,26 @@ impl CqlConfig {
                 )
             })?;
         }
-        if let Some(v) = params.get("username") {
-            config.username = Some(v.clone());
-        }
-        if let Some(v) = params.get("password") {
-            config.password = Some(v.clone());
+        // An empty value is how a workload declares the param without
+        // giving it; it is the same as leaving the param out.
+        let given = |name: &str| params.get(name).filter(|v| !v.is_empty());
+        config.password = match (given("password"), given("password_file")) {
+            (Some(_), Some(_)) => {
+                return Err("`password` and `password_file` were both given; give one".into());
+            }
+            (Some(v), None) => Some(v.clone()),
+            (None, Some(path)) => Some(read_password_file(path)?),
+            (None, None) => None,
+        };
+        config.username = given("username").cloned();
+        // Credentials are a pair. One without the other would open an
+        // unauthenticated session and say nothing.
+        match (&config.username, &config.password) {
+            (Some(_), None) => {
+                return Err("`username` was given without `password` or `password_file`".into());
+            }
+            (None, Some(_)) => return Err("a password was given without `username`".into()),
+            _ => {}
         }
         if let Some(v) = params.get("request_timeout_ms") {
             config.request_timeout_ms = v.parse().map_err(|_| {
@@ -301,6 +339,115 @@ pub enum CqlConsistency {
     LocalOne,
 }
 
+/// The param naming a secure connect bundle (SRD-123).
+pub const SECURE_CONNECT_BUNDLE_PARAM: &str = "secure_connect_bundle";
+
+/// The contact point a session uses when none is given.
+const DEFAULT_HOSTS: &str = "127.0.0.1";
+
+/// The port a session uses when none is given.
+const DEFAULT_PORT: u16 = 9042;
+
+/// Where a CQL session connects (SRD-123). A config holds one of
+/// these, so it cannot name contact points and a bundle at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CqlEndpoint {
+    /// Contact points and a port.
+    Contact {
+        /// Comma-separated contact points.
+        hosts: String,
+        /// The port of a contact point that names none.
+        port: u16,
+    },
+    /// A secure connect bundle, which supplies its own endpoints and
+    /// TLS material.
+    Bundle(std::path::PathBuf),
+}
+
+impl CqlEndpoint {
+    /// The endpoint the params name. A bundle given beside `hosts` or
+    /// `port` is refused: the bundle supplies the endpoints, and a
+    /// contact point the run would not use is not accepted. `host` is
+    /// not refused, because workloads declare it for their own use as
+    /// well (a metrics URI, say) and it then reaches every run; a
+    /// session opened through a bundle says it did not use it
+    /// ([`CqlConfig::announce_connect`]). A bundle path that is not a
+    /// readable file is refused here, before any phase runs.
+    fn from_params(params: &HashMap<String, String>) -> Result<Self, String> {
+        // An empty value is how a workload declares a param without
+        // giving it.
+        let given = |name: &str| params.get(name).filter(|v| !v.is_empty());
+        if let Some(path) = given(SECURE_CONNECT_BUNDLE_PARAM) {
+            if let Some(other) = ["hosts", "port"]
+                .into_iter()
+                .find(|name| given(name).is_some())
+            {
+                return Err(format!(
+                    "`{SECURE_CONNECT_BUNDLE_PARAM}` and `{other}` were both given; \
+                     a secure connect bundle supplies its own endpoints. If `{other}` \
+                     is a default of the workload, clear it with `{other}=`"
+                ));
+            }
+            std::fs::File::open(path)
+                .and_then(|file| file.metadata())
+                .map_err(|e| format!("{SECURE_CONNECT_BUNDLE_PARAM} '{path}': {e}"))
+                .and_then(|meta| {
+                    if meta.is_file() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "{SECURE_CONNECT_BUNDLE_PARAM} '{path}' is not a file"
+                        ))
+                    }
+                })?;
+            return Ok(Self::Bundle(std::path::PathBuf::from(path)));
+        }
+        let hosts = params
+            .get("hosts")
+            .or_else(|| params.get("host"))
+            .cloned()
+            .unwrap_or_else(|| DEFAULT_HOSTS.into());
+        let port = match params.get("port") {
+            Some(v) => v
+                .parse()
+                .map_err(|_| format!("invalid port value '{v}' — expected an integer"))?,
+            None => DEFAULT_PORT,
+        };
+        Ok(Self::Contact { hosts, port })
+    }
+
+    /// How the endpoint is named when a session is announced: the
+    /// contact points, or the bundle's file name without its
+    /// directory.
+    fn announced(&self) -> String {
+        match self {
+            Self::Contact { hosts, port } => format!("to hosts={hosts} port={port}"),
+            Self::Bundle(path) => format!(
+                "through secure connect bundle {}",
+                path.file_name()
+                    .map(|name| name.to_string_lossy())
+                    .unwrap_or_else(|| path.to_string_lossy())
+            ),
+        }
+    }
+}
+
+/// The password a `password_file` holds: the file's content with one
+/// trailing line ending removed (SRD-122). The path, not the content,
+/// is what a run's params record.
+fn read_password_file(path: &str) -> Result<String, String> {
+    let content =
+        std::fs::read_to_string(path).map_err(|e| format!("password_file '{path}': {e}"))?;
+    let password = content
+        .strip_suffix("\r\n")
+        .or_else(|| content.strip_suffix('\n'))
+        .unwrap_or(&content);
+    if password.is_empty() {
+        return Err(format!("password_file '{path}' is empty"));
+    }
+    Ok(password.to_string())
+}
+
 impl CqlConsistency {
     /// Parse from a CQL spec string. Case-insensitive.
     /// Returns `None` for unrecognized values.
@@ -337,104 +484,4 @@ impl CqlConsistency {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_consistency_case_insensitive() {
-        assert_eq!(
-            CqlConsistency::parse("LOCAL_QUORUM"),
-            Some(CqlConsistency::LocalQuorum)
-        );
-        assert_eq!(
-            CqlConsistency::parse("local_quorum"),
-            Some(CqlConsistency::LocalQuorum)
-        );
-        assert_eq!(
-            CqlConsistency::parse("Local_Quorum"),
-            Some(CqlConsistency::LocalQuorum)
-        );
-    }
-
-    #[test]
-    fn parse_consistency_rejects_garbage() {
-        assert_eq!(CqlConsistency::parse("INVALID"), None);
-        assert_eq!(CqlConsistency::parse(""), None);
-    }
-
-    #[test]
-    fn config_from_params_minimal() {
-        let mut params = HashMap::new();
-        params.insert("hosts".into(), "node1,node2".into());
-        params.insert("port".into(), "19042".into());
-        let cfg = CqlConfig::from_params(&params).unwrap();
-        assert_eq!(cfg.hosts, "node1,node2");
-        assert_eq!(cfg.port, 19042);
-        assert_eq!(cfg.consistency, CqlConsistency::LocalOne); // default
-    }
-
-    #[test]
-    fn config_from_params_consistency_unknown() {
-        let mut params = HashMap::new();
-        params.insert("consistency".into(), "BOGUS".into());
-        let err = CqlConfig::from_params(&params).unwrap_err();
-        assert!(err.contains("BOGUS"), "{err}");
-        assert!(
-            err.contains("LOCAL_QUORUM"),
-            "must list valid options: {err}"
-        );
-    }
-
-    #[test]
-    fn config_connect_keyspace_overrides_keyspace() {
-        let mut params = HashMap::new();
-        params.insert("keyspace".into(), "default_ks".into());
-        params.insert("connect_keyspace".into(), "".into());
-        let cfg = CqlConfig::from_params(&params).unwrap();
-        assert_eq!(cfg.keyspace, "");
-    }
-
-    #[test]
-    fn config_connection_tuning_defaults() {
-        let cfg = CqlConfig::from_params(&HashMap::new()).unwrap();
-        assert_eq!(cfg.connect_timeout_ms, 5_000);
-        assert_eq!(cfg.request_timeout_ms, 12_000);
-        assert_eq!(cfg.reconnect_base_delay_ms, 2_000);
-        assert_eq!(cfg.reconnect_max_delay_ms, 600_000);
-        assert!(
-            !cfg.reconnect_params_explicit,
-            "defaults are not explicit — no scylla warn"
-        );
-    }
-
-    #[test]
-    fn config_connection_tuning_timeval_parsing() {
-        let mut params = HashMap::new();
-        // spec-string, bare-seconds, and ms forms all normalize to ms.
-        params.insert("connect_timeout".into(), "30s".into());
-        params.insert("request_timeout".into(), "45".into()); // 45s
-        params.insert("reconnect_base_delay".into(), "500ms".into());
-        params.insert("reconnect_max_delay".into(), "2m".into());
-        let cfg = CqlConfig::from_params(&params).unwrap();
-        assert_eq!(cfg.connect_timeout_ms, 30_000);
-        assert_eq!(cfg.request_timeout_ms, 45_000);
-        assert_eq!(cfg.reconnect_base_delay_ms, 500);
-        assert_eq!(cfg.reconnect_max_delay_ms, 120_000);
-        assert!(
-            cfg.reconnect_params_explicit,
-            "explicit reconnect params must be marked so the scylla \
-             engine can warn instead of ignoring silently"
-        );
-    }
-
-    #[test]
-    fn config_request_timeout_wins_over_legacy_timeout() {
-        // `request_timeout` is the explicit name; it must override the
-        // legacy `timeout` shorthand for the same knob when both are set.
-        let mut params = HashMap::new();
-        params.insert("timeout".into(), "10s".into());
-        params.insert("request_timeout".into(), "60s".into());
-        let cfg = CqlConfig::from_params(&params).unwrap();
-        assert_eq!(cfg.request_timeout_ms, 60_000);
-    }
-}
+mod tests;

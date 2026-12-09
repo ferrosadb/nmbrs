@@ -141,6 +141,7 @@ pub(crate) mod scope_elision;
 pub mod scope_kernel;
 pub mod scope_synth;
 pub mod scope_tree;
+pub mod secret_params;
 pub mod session;
 pub mod session_signals;
 pub(crate) mod stop_conditions;

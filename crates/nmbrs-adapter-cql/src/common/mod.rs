@@ -64,7 +64,7 @@ pub mod size_estimator;
 pub mod statement_text;
 pub mod status;
 
-pub use config::{CqlConfig, CqlConsistency};
+pub use config::{CqlConfig, CqlConsistency, CqlEndpoint, SECURE_CONNECT_BUNDLE_PARAM};
 pub use opmode::{OpMode, STMT_FIELD_NAMES};
 pub use resolver::CQL_TRACE_RATE;
 pub use session_handle::{CqlSessionHandle, CqlSettingsSource};

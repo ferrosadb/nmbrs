@@ -225,6 +225,23 @@ nmbrs run workload=cql/baselinesv3/keyvalue host=127.0.0.1
 nmbrs describe adapter=cql      # engines linked into this binary and their params
 ```
 
+A managed database reached through a secure connect bundle (Astra DB) takes
+the bundle in place of a host, and its token as the password. This needs the
+cassandra-cpp engine:
+
+```
+nmbrs run workload=examples/cql/secure_connect_bundle \
+  secure_connect_bundle=/path/to/scb.zip \
+  username=token password_file=/path/to/token \
+  keyspace=default_keyspace
+```
+
+The keyspace must exist already; such a service does not make one over CQL.
+
+A password is never written to the session directory, whether given as
+`password=` or through `password_file=`. The file form also keeps it off the
+command line.
+
 Two engines are available, selected by Cargo features:
 
 | Feature | Engine | Notes |

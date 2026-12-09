@@ -4,8 +4,9 @@
 //! The CQL dispensers against a database (SRD-121).
 //!
 //! Every test here is ignored by default: it needs a CQL database on
-//! `localhost:9042` (or the host named by `CQL_LIVE_HOST`) that accepts
-//! an unauthenticated session. Run them with
+//! `localhost:9042` (or the host that `local/cql_live.conf` names, see
+//! `live_target/mod.rs`) that accepts an unauthenticated session. Run
+//! them with
 //!
 //! ```text
 //! cargo test -p nmbrs --test cql_live -- --ignored
@@ -26,6 +27,8 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+
+mod live_target;
 
 /// The workload, for `driver`, against `host`, in `keyspace`.
 fn workload(driver: &str, host: &str, keyspace: &str) -> String {
@@ -144,7 +147,8 @@ fn sandbox(label: &str) -> PathBuf {
 
 /// `nmbrs check` of the workload under `driver`, which must pass.
 fn check_under(driver: &str) {
-    let host = std::env::var("CQL_LIVE_HOST").unwrap_or_else(|_| "localhost".to_string());
+    let target = live_target::LiveTarget::unauthenticated();
+    let host = target.value("host").to_string();
     let keyspace = format!("nmbrs_live_{}", driver.replace('-', "_"));
     let dir = sandbox(driver);
     let path = dir.join("cql_bound_op.yaml");
@@ -167,14 +171,14 @@ fn check_under(driver: &str) {
 
 #[test]
 #[cfg(feature = "engine-scylla")]
-#[ignore = "needs a CQL database on localhost:9042 (or CQL_LIVE_HOST)"]
+#[ignore = "needs a CQL database on localhost:9042 (or local/cql_live.conf)"]
 fn scylla_dispensers_read_their_own_programs() {
     check_under("scylla");
 }
 
 #[test]
 #[cfg(feature = "engine-cassandra-cpp")]
-#[ignore = "needs a CQL database on localhost:9042 (or CQL_LIVE_HOST)"]
+#[ignore = "needs a CQL database on localhost:9042 (or local/cql_live.conf)"]
 fn cassandra_cpp_dispensers_read_their_own_programs() {
     check_under("cassandra-cpp");
 }

@@ -17,6 +17,8 @@
 mod batch;
 mod binder_meta;
 mod binders;
+#[cfg(test)]
+mod bundle_tests;
 mod errors;
 mod fragments;
 #[cfg(test)]
@@ -29,7 +31,7 @@ mod settings;
 
 use std::sync::Arc;
 
-use crate::common::{CqlConfig, CqlConsistency, OpMode, STMT_FIELD_NAMES};
+use crate::common::{CqlConfig, CqlConsistency, CqlEndpoint, OpMode, STMT_FIELD_NAMES};
 use nmbrs_runtime::adapter::{
     AdapterError, DriverAdapter, DriverImpl, ExecutionError, OpDispenser, StatusMetric,
 };
@@ -70,23 +72,35 @@ pub struct ScyllaCqlAdapter {
     consistency: Consistency,
 }
 
+/// Why this engine does not open a session through a secure connect
+/// bundle, and what does (SRD-123).
+fn bundle_refusal() -> String {
+    let linked = nmbrs_runtime::adapter::default_drivers("cql").contains(&"cassandra-cpp");
+    let how = if linked {
+        "run with `cqldriver=cassandra-cpp`"
+    } else {
+        "this binary was built without the cassandra-cpp engine, which takes one \
+         (build with `--features all-engines`)"
+    };
+    format!("the scylla engine cannot use a secure connect bundle; {how}")
+}
+
 impl ScyllaCqlAdapter {
     pub async fn connect(config: &CqlConfig) -> Result<Self, String> {
+        let (hosts, port) = match &config.endpoint {
+            CqlEndpoint::Contact { hosts, port } => (hosts, *port),
+            CqlEndpoint::Bundle(_) => return Err(bundle_refusal()),
+        };
         config.announce_connect("scylla");
         let consistency = to_scylla_consistency(config.consistency);
 
         let mut builder = SessionBuilder::new();
-        for host in config
-            .hosts
-            .split(',')
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
+        for host in hosts.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             // Hosts may be `host:port`; if not, append the configured port.
             if host.contains(':') {
                 builder = builder.known_node(host);
             } else {
-                builder = builder.known_node(format!("{host}:{}", config.port));
+                builder = builder.known_node(format!("{host}:{port}"));
             }
         }
         if let (Some(u), Some(p)) = (&config.username, &config.password) {
@@ -628,8 +642,11 @@ inventory::submit! {
                 .map_err(|e| format!("scylla connection failed: {e}"))
         }),
         known_params: || &[
-            "hosts", "host", "port", "keyspace", "connect_keyspace", "consistency",
-            "username", "password", "timeout", "request_timeout_ms",
+            // `secure_connect_bundle` is declared so that a run reaches this
+            // engine's refusal of it, which names the engine that takes one.
+            "hosts", "host", "port", "secure_connect_bundle",
+            "keyspace", "connect_keyspace", "consistency",
+            "username", "password", "password_file", "timeout", "request_timeout_ms",
             "connect_timeout", "request_timeout",
             // Exponential-reconnect knobs + tracing: accepted for parity
             // with the cassandra-cpp engine so a `cqldriver=` switch doesn't
@@ -640,6 +657,7 @@ inventory::submit! {
             "heartbeat_interval", "connection_idle_timeout",
             "trace_rate", "trace_log",
         ],
+        secret_params: || &["password"],
     }
 }
 

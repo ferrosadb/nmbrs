@@ -145,6 +145,8 @@ documents below (30+) are the mechanism tier beneath it.
 | 119 | [User Preferences](119_user_preferences.md) *(DRAFT)* | A preferences file at `~/.config/nmbrs/preferences.yaml`: standing defaults for CLI flags only (never workload params), below the command line and the environment, with every value taken from it logged |
 | 120 | [Measured-Value Rules](120_measured_value_rules.md) *(IMPLEMENTED 2026-12-08)* | A `metric` rule in a workload's verification: a query in the metrics query language, what its values must be (`is` with a stated tolerance, `at-least`, `at-most`), and a required statement of how many series it returns, so an empty result cannot pass; evaluated by a new `nmbrs metrics assert` against the case's own session |
 | 121 | [A Bound Op Owns Its Program](121_bound_op.md) *(IMPLEMENTED 2026-12-08)* | The runtime keeps the kernel it bound an op against, with the dispenser and the sealed pull plan, in one `BoundOp`; `OpDispenser::canonical_kernel` and its `None` default leave, and no cycle-time read falls back to another kernel. Amends SRD-68 I-3 |
+| 122 | [A Secret Param's Value Is Never Written Down](122_secret_params.md) *(IMPLEMENTED 2026-12-09)* | The adapter that declares a param declares whether it is secret; every site that records params asks one function; `metrics.db` stores `<secret>`; a workload file may not hold a secret's value; `password_file` for the `cql` adapter |
+| 123 | [The CQL Adapter Connects Through a Secure Connect Bundle](123_cql_secure_connect_bundle.md) *(IMPLEMENTED 2026-12-09)* | `secure_connect_bundle=<zip>` on the cassandra-cpp engine; a config holds contact points or a bundle, never both; the scylla engine refuses a bundle by name. Depends on SRD-122 |
 
 ### 7. CLI and Build
 

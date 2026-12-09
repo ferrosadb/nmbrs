@@ -1,0 +1,78 @@
+description: |
+  A managed CQL database reached through a secure connect bundle
+  (SRD-123): one table made, written, read back and dropped, in a
+  keyspace that already exists.
+
+  A service of this kind (Astra DB) issues a zip holding the client
+  certificate, the CA and the address to connect to. The `cql` adapter
+  takes its path as `secure_connect_bundle`, in place of `hosts` and
+  `port`, and the database token as the password:
+
+    nmbrs run workload=examples/cql/secure_connect_bundle \
+      secure_connect_bundle=/path/to/scb.zip \
+      username=token password_file=/path/to/token \
+      keyspace=default_keyspace
+
+  - Only the cassandra-cpp engine takes a bundle (a binary built with
+    `--features all-engines`). The scylla engine refuses one by name.
+  - `password_file` keeps the token off the command line. Given either
+    way, the token is not written to the session (SRD-122); the
+    session records `<secret>` or the file's path.
+  - Such a service makes keyspaces through its own console and refuses
+    `CREATE KEYSPACE` over CQL, so this workload makes none. Create
+    the keyspace there first and name it with `keyspace=`.
+
+  - The service refuses writes at the weaker consistency levels, so
+    this workload sets `consistency: LOCAL_QUORUM`. Override it with
+    `consistency=`.
+
+  Without a bundle the workload runs against `hosts=` like any other,
+  which is a way to try it against a node of your own.
+
+  The cases below need no database: each is a run the adapter refuses
+  before it opens a session.
+
+params:
+  adapter: cql
+  keyspace: default_keyspace
+  table: nmbrs_bundle_probe
+  # A managed service of this kind refuses writes at ANY, ONE and
+  # LOCAL_ONE, and LOCAL_ONE is the adapter's default.
+  consistency: LOCAL_QUORUM
+  rows: 5
+
+bindings: |
+  k := format_u64(cycle, 10)
+
+phases:
+  make:
+    cycles: 1
+    ops:
+      table:
+        raw: "CREATE TABLE IF NOT EXISTS {keyspace}.{table} (k text PRIMARY KEY, v text)"
+  write:
+    cycles: "{rows}"
+    ops:
+      row:
+        prepared: "INSERT INTO {keyspace}.{table} (k, v) VALUES ({k}, {k})"
+  read:
+    cycles: "{rows}"
+    ops:
+      row:
+        prepared: "SELECT v FROM {keyspace}.{table} WHERE k = {k}"
+  unmake:
+    cycles: 1
+    ops:
+      table:
+        raw: "DROP TABLE IF EXISTS {keyspace}.{table}"
+
+#@ case a_bundle_that_is_not_there_is_refused_with_its_path
+#@   run secure_connect_bundle=no_such_bundle.zip
+#@   expect-fail secure_connect_bundle 'no_such_bundle\.zip'
+#@   expect 0 completed, 0 failed, 4 not run
+#@ case a_bundle_beside_a_port_is_refused
+#@   run secure_connect_bundle=no_such_bundle.zip port=9042
+#@   expect-fail `secure_connect_bundle` and `port` were both given
+#@ case a_bundle_beside_contact_points_is_refused
+#@   run secure_connect_bundle=no_such_bundle.zip hosts=10.0.0.1
+#@   expect-fail `secure_connect_bundle` and `hosts` were both given

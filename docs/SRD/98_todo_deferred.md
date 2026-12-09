@@ -230,3 +230,38 @@ Found 2026-12-07 while giving `sysmon_interval` units
   documentation; the cost is a user finding that `500ms` or `1.5s`
   works for one param and not for another.
 - **Trigger:** the next param or option that takes a time.
+
+## The CQL contact points have two names
+
+Found 2026-12-09 while adding `secure_connect_bundle`
+([SRD-123](123_cql_secure_connect_bundle.md)).
+
+- **What is wrong:** `CqlEndpoint::from_params` reads `hosts` and,
+  failing that, `host`. One concept has two names. Every bundled CQL
+  workload declares `host`, and several also use `{host}` in their own
+  op text, so the name is at once an adapter param and a workload
+  param. It is why `host` beside a bundle can only be reported and
+  not refused.
+- **Shape of the fix:** the adapter reads `hosts` only. Workloads
+  that want one knob for the session and for their own URIs declare
+  `host` and pass it on (`hosts: "{host}"`), which makes the link
+  visible. `host` then stops being a known adapter param.
+- **Why it can wait:** nothing is wrong in what runs; the cost is one
+  exception in the bundle rule.
+- **Trigger:** the next change to the CQL adapter's connection params.
+
+## A credential written into an op is workload text
+
+Found 2026-12-09 ([SRD-122](122_secret_params.md) Open 2).
+
+- **What is wrong:** SRD-122 keeps a declared secret param out of the
+  session. A bearer token written into an `http` op's headers is not
+  a param: it is part of the workload's text, which is stored whole.
+  A workload given inline (`op=`) is stored the same way.
+- **Shape of the fix:** the `http` adapter takes its credential as a
+  declared secret param (and a `_file` form), and op text refers to
+  it; the secret-default refusal then covers it.
+- **Why it can wait:** no bundled workload carries a credential.
+- **Trigger:** the first `http` workload against an authenticated
+  service.
+

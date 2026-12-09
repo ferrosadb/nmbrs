@@ -94,6 +94,13 @@ read the fixed logs in `logfile/fixtures/`.
 - `dir_growth` — the disk space a directory takes, measured before and after a load
 - `sysmon_guard` — the session sampler turned on by the workload, and a phase guarded by a host measure
 
+### cql/ — the `cql` adapter against a service
+
+- `secure_connect_bundle.yaml` — a managed database reached through a
+  secure connect bundle (SRD-123): a table made, written, read and
+  dropped in a keyspace that exists. Its cases need no database; the
+  run itself needs the bundle, a token file and a keyspace.
+
 ### modeling/ — realistic workload shapes
 - `service_model` — multi-table service sim with ratios + `delay:` latency injection
 - `capture_flow` — capture flow between ops

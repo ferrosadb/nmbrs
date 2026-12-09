@@ -141,6 +141,8 @@ specifies how the kernel runs.
 - [SRD 119: User Preferences](SRD/119_user_preferences.md) *(DRAFT)* — a preferences file at `~/.config/nmbrs/preferences.yaml` holding standing defaults for CLI flags, never workload params; below the command line and the environment, and logged wherever it is used.
 - [SRD 120: Measured-Value Rules](SRD/120_measured_value_rules.md) *(IMPLEMENTED)* — a `metric` rule in a workload's verification states a metrics query and what its result must be, with a required series policy so an empty result cannot pass; evaluated by `nmbrs metrics assert` against the case's own session.
 - [SRD 121: A Bound Op Owns Its Program](SRD/121_bound_op.md) *(IMPLEMENTED)* — the dispenser, the program it was bound against and its pull plan are one object the runtime makes; no dispenser reports its kernel. Amends SRD-68 I-3.
+- [SRD 122: A Secret Param's Value Is Never Written Down](SRD/122_secret_params.md) *(IMPLEMENTED 2026-12-09)* — adapters declare their secret params; one function gives the recordable form of a param map; the session stores `<secret>`.
+- [SRD 123: The CQL Adapter Connects Through a Secure Connect Bundle](SRD/123_cql_secure_connect_bundle.md) *(IMPLEMENTED 2026-12-09)* — `secure_connect_bundle=` on the cassandra-cpp engine; depends on SRD-122.
 
 ## Design-discussion docs
 
