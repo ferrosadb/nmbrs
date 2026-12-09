@@ -231,7 +231,10 @@ impl DriverAdapter for ModelAdapter {
     fn map_op<'a>(
         &'a self,
         template: &'a ParsedOp,
-        parent: std::sync::Arc<dyn polydat::Kernel>,
+        // Every field of this adapter's ops is read at cycle time,
+        // through the wires of the kernel the runtime bound the op
+        // against; nothing is read from it here.
+        _parent: std::sync::Arc<dyn polydat::Kernel>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Box<dyn OpDispenser>, String>> + Send + 'a>,
     > {
@@ -265,7 +268,6 @@ impl DriverAdapter for ModelAdapter {
                 model_params,
                 semaphore,
                 in_flight: Arc::new(AtomicUsize::new(0)),
-                canonical_kernel: parent,
                 op_fields,
             }) as Box<dyn OpDispenser>)
         })
@@ -288,8 +290,6 @@ struct ModelDispenser {
     /// before latency-sleep completion). Used for the overload check
     /// and diagnostic output.
     in_flight: Arc<AtomicUsize>,
-    /// SRD-68 invariant I-3: dispenser-owned canonical Polydat Kernel.
-    canonical_kernel: std::sync::Arc<dyn polydat::Kernel>,
     /// Op-field templates snapshotted at `map_op`. Resolved per
     /// cycle via the generic `wires` API; the rendered text feeds
     /// the trace writer and the OpResult body.
@@ -308,10 +308,6 @@ impl Drop for InFlightGuard {
 }
 
 impl OpDispenser for ModelDispenser {
-    fn canonical_kernel(&self) -> Option<&std::sync::Arc<dyn polydat::Kernel>> {
-        Some(&self.canonical_kernel)
-    }
-
     fn execute<'a>(
         &'a self,
         cycle: u64,

@@ -266,17 +266,19 @@ pub trait DriverAdapter: Send + Sync + 'static {
     /// Init-time work: parse the op, prepare statements, pre-compute
     /// bind-point resolution, validate field names, attach metrics.
     ///
-    /// `parent` is the phase scope kernel — the Polydat context the op
-    /// template's matter (phase `bindings:`, `result:` block, etc.)
-    /// should attach to. Adapters that need their own Polydat context
-    /// for op-template-scope name resolution clone the Arc and
-    /// either retain it directly (no op-level matter) or use it as
-    /// the parent their canonical kernel is bound under
-    /// (`polydat::kernel::bind_under` / `ScopeModule::instantiate_under`) (op-level matter present); adapters
-    /// with no Polydat needs ignore the parameter. The Arc lets the
-    /// dispenser own a long-lived reference to the canonical
-    /// kernel without re-cloning state. See SRD-68 §"Adapter API
-    /// surface".
+    /// `parent` is the kernel this op is bound against: its own
+    /// op-template kernel when the template has matter (phase
+    /// `bindings:`, a `result:` block), a fork of the phase's kernel
+    /// when it has none. The runtime made it before this call
+    /// ([`crate::synthesis::OpBuilder::bind_op`]) and keeps it with the
+    /// dispenser returned here ([`crate::bound_op::BoundOp`]).
+    ///
+    /// An adapter with construction-time work reads from it here
+    /// (structural bind points, binder verification) and keeps the
+    /// values. An adapter whose every field is read at cycle time
+    /// ignores it. No dispenser hands it back. See SRD-68 I-3 and
+    /// SRD-121.
+    ///
     /// Construct an [`OpDispenser`] for one op template — the
     /// per-op dispenser-initialization stack frame.
     ///
@@ -546,27 +548,6 @@ pub trait OpDispenser: Send + Sync {
     fn describe_resolved(&self, wires: &dyn crate::wires::WireSource) -> Option<String> {
         self.inner_dispenser()
             .and_then(|inner| inner.describe_resolved(wires))
-    }
-
-    /// SRD-68 invariant I-3 — the dispenser's canonical Polydat Kernel,
-    /// established at construction by `map_op` from its parent — the
-    /// parent itself, or a kernel bound under it. Any engine: the
-    /// executor finds the program to bind per fiber by `program_id`.
-    /// Returns `None` for dispensers that don't own a kernel
-    /// (adapters with no Polydat needs, or wrappers that delegate to
-    /// an inner dispenser).
-    ///
-    /// The executor walks `Some` returns at fiber spawn to
-    /// materialise per-fiber subscope kernels — one per dispenser,
-    /// indexed parallel to the dispenser registry. At cycle time
-    /// the firing fiber's slot for this dispenser is handed in
-    /// via `ExecCtx::wires` so cycle-time reads stay on the SRD-68
-    /// I-1 single resolution surface.
-    ///
-    /// Default: delegate to inner dispenser if any, else `None`.
-    fn canonical_kernel(&self) -> Option<&std::sync::Arc<dyn Kernel>> {
-        self.inner_dispenser()
-            .and_then(|inner| inner.canonical_kernel())
     }
 
     /// Snapshot adapter-specific metrics for inclusion in the capture

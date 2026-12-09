@@ -847,16 +847,11 @@ impl DriverAdapter for CqlAdapter {
             let batch_retry_safe =
                 batch_type_name != "counter" && crate::common::cql_statement_retry_safe(&stmt_text);
 
-            // SRD-68 invariant I-3: dispenser owns its canonical kernel.
-            // For Push 2b, no op-level Polydat matter is assembled here yet —
-            // the canonical kernel is the parent (phase scope) directly.
-            // Push 3 will fan out per-fiber kernels from this canonical;
-            // a follow-up will let CQL ops with their own `bindings:` /
-            // `result:` block materialise a child subscope via
-            // `parent.build_subscope(matter)`.
-            // SRD 73: build the per-op universal-field modifier chain
-            // BEFORE we move `parent` into `canonical_kernel`. The chain
-            // captures resolved values out of the Polydat scope once at
+            // `parent` is the kernel this op is bound against (SRD-68
+            // I-3, SRD-121): everything read from it here is read once,
+            // and the dispenser keeps the values, not the kernel.
+            // SRD 73: build the per-op universal-field modifier chain. The
+            // chain captures resolved values out of the Polydat scope once at
             // initializer time; per-cycle execute() just calls
             // `chain.apply`. Only one match arm below moves `modifiers`
             // into its dispenser.
@@ -875,11 +870,10 @@ impl DriverAdapter for CqlAdapter {
             } else {
                 None
             };
-            let canonical_kernel = parent;
             if has_batch && !matches!(mode, "raw" | "simple") {
                 crate::common::batch_rows::require_rows_follow_the_cursor(
                     &template.name,
-                    &*canonical_kernel,
+                    &*parent,
                     &bind_names,
                 )?;
             }
@@ -888,8 +882,7 @@ impl DriverAdapter for CqlAdapter {
             // spliced, not bound: its syntax differs by form, so the
             // op is one prepared statement per form, all prepared
             // here, before any cycle.
-            let fragment_wires =
-                crate::common::fragment_op::fragment_wires(&*canonical_kernel, &bind_names);
+            let fragment_wires = crate::common::fragment_op::fragment_wires(&*parent, &bind_names);
             if !fragment_wires.is_empty() {
                 let op = &template.name;
                 let named = fragment_wires.join(", ");
@@ -902,7 +895,7 @@ impl DriverAdapter for CqlAdapter {
                         bind_names: &bind_names,
                         lvalue_specs: &lvalue_specs,
                     },
-                    &*canonical_kernel,
+                    &*parent,
                     &fragment_wires,
                 )?;
                 let statements =
@@ -918,7 +911,7 @@ impl DriverAdapter for CqlAdapter {
                         field: "prepared".to_string(),
                         slots,
                     };
-                    nmbrs_runtime::adapter::verify_binders(&[binder], &*canonical_kernel)?;
+                    nmbrs_runtime::adapter::verify_binders(&[binder], &*parent)?;
                 }
                 let described = statements.plan().describe();
                 nmbrs_runtime::diag!(
@@ -938,10 +931,7 @@ impl DriverAdapter for CqlAdapter {
                     // (the plan refused more), bound once per row from
                     // the row's own gathered values.
                     let row_size = if max_batch_bytes.is_some() {
-                        crate::common::size_estimator::characterize_row_size(
-                            &*canonical_kernel,
-                            &bind_names,
-                        )
+                        crate::common::size_estimator::characterize_row_size(&*parent, &bind_names)
                     } else {
                         0
                     };
@@ -956,7 +946,6 @@ impl DriverAdapter for CqlAdapter {
                         stmt_text: described.join(" | "),
                         stmt_field: "stmt".to_string(),
                         bind_names,
-                        canonical_kernel,
                         batch_n,
                         n: stride_n,
                         max_batch_bytes,
@@ -982,7 +971,6 @@ impl DriverAdapter for CqlAdapter {
                     consistency,
                     stmt_text: described.join(" | "),
                     bind_names: wire_names,
-                    canonical_kernel,
                     prepared: statements.first(),
                     binders: Vec::new(),
                     fragments: Some(statements),
@@ -996,7 +984,6 @@ impl DriverAdapter for CqlAdapter {
                 "raw" => Ok(Box::new(CqlRawDispenser {
                     session,
                     stmt_template: stmt_text.clone(),
-                    canonical_kernel,
                     trace_rate_bits: self.trace_rate_bits.clone(),
                     trace_log: self.trace_log.clone(),
                     modifiers,
@@ -1004,7 +991,6 @@ impl DriverAdapter for CqlAdapter {
                 "simple" => Ok(Box::new(CqlRawDispenser {
                     session,
                     stmt_template: stmt_text.clone(),
-                    canonical_kernel,
                     trace_rate_bits: self.trace_rate_bits.clone(),
                     trace_log: self.trace_log.clone(),
                     modifiers,
@@ -1016,7 +1002,6 @@ impl DriverAdapter for CqlAdapter {
                         Ok(Box::new(CqlRawDispenser {
                             session,
                             stmt_template: stmt_text.clone(),
-                            canonical_kernel,
                             trace_rate_bits: self.trace_rate_bits.clone(),
                             trace_log: self.trace_log.clone(),
                             modifiers,
@@ -1133,7 +1118,7 @@ impl DriverAdapter for CqlAdapter {
                                 field: "prepared".to_string(),
                                 slots,
                             };
-                            nmbrs_runtime::adapter::verify_binders(&[binder], &*canonical_kernel)?;
+                            nmbrs_runtime::adapter::verify_binders(&[binder], &*parent)?;
                         }
 
                         if has_batch {
@@ -1143,7 +1128,7 @@ impl DriverAdapter for CqlAdapter {
                             // / single-row need no probe.
                             let row_size = if max_batch_bytes.is_some() {
                                 crate::common::size_estimator::characterize_row_size(
-                                    &*canonical_kernel,
+                                    &*parent,
                                     &bind_names,
                                 )
                             } else {
@@ -1160,7 +1145,6 @@ impl DriverAdapter for CqlAdapter {
                                 stmt_text: prepared_text.clone(),
                                 stmt_field: "stmt".to_string(),
                                 bind_names,
-                                canonical_kernel,
                                 batch_n,
                                 n: stride_n,
                                 max_batch_bytes,
@@ -1188,7 +1172,6 @@ impl DriverAdapter for CqlAdapter {
                                 consistency,
                                 stmt_text: prepared_text,
                                 bind_names,
-                                canonical_kernel,
                                 prepared: prepared_arc,
                                 binders,
                                 fragments: None,
@@ -1288,14 +1271,6 @@ struct CqlRawDispenser {
     /// the fully-interpolated text from `ctx.fields`; this
     /// field is informational only.
     stmt_template: String,
-    /// SRD-68 invariant I-3: dispenser-owned canonical GK
-    /// kernel for op-template-scope name resolution. Push 2b
-    /// stores the parent reference directly; Push 3 will fan
-    /// out per-fiber kernels from this canonical via
-    /// `build_subscope` for cycle-time reads through the
-    /// narrow `WireSource` trait.
-    #[allow(dead_code)]
-    canonical_kernel: std::sync::Arc<dyn polydat::Kernel>,
     /// Live tracing probability (f64 bits). Loaded per execute;
     /// `cql_trace_rate` control writes here.
     trace_rate_bits: Arc<AtomicU64>,
@@ -1335,10 +1310,6 @@ impl OpDispenser for CqlRawDispenser {
         nmbrs_runtime::wires::substitute_via_wires(&self.stmt_template, wires)
             .ok()
             .map(|s| format!("CQL raw: {}", flatten_one_line(&s)))
-    }
-
-    fn canonical_kernel(&self) -> Option<&std::sync::Arc<dyn polydat::Kernel>> {
-        Some(&self.canonical_kernel)
     }
 
     fn execute<'a>(
@@ -1500,10 +1471,6 @@ struct CqlPreparedDispenser {
     stmt_text: String,
     /// Names of bind point fields to extract from ResolvedFields.
     bind_names: Vec<String>,
-    /// SRD-68 invariant I-3: dispenser-owned canonical Polydat Kernel.
-    /// See `CqlRawDispenser::canonical_kernel`.
-    #[allow(dead_code)]
-    canonical_kernel: std::sync::Arc<dyn polydat::Kernel>,
     /// Pre-prepared statement. Constructed at `map_op` time as part
     /// of the dispenser-init stack frame so the per-cycle path has
     /// no preparation latency.
@@ -1537,10 +1504,6 @@ impl OpDispenser for CqlPreparedDispenser {
             "CQL prepared: {}",
             flatten_one_line(&self.stmt_text)
         ))
-    }
-
-    fn canonical_kernel(&self) -> Option<&std::sync::Arc<dyn polydat::Kernel>> {
-        Some(&self.canonical_kernel)
     }
 
     fn describe_resolved(&self, wires: &dyn nmbrs_runtime::wires::WireSource) -> Option<String> {
@@ -1768,10 +1731,6 @@ struct CqlBatchDispenser {
     #[allow(dead_code)]
     stmt_field: String,
     bind_names: Vec<String>,
-    /// SRD-68 invariant I-3: dispenser-owned canonical Polydat Kernel.
-    /// See `CqlRawDispenser::canonical_kernel`.
-    #[allow(dead_code)]
-    canonical_kernel: std::sync::Arc<dyn polydat::Kernel>,
     /// Raw `batch: N` row cap from the op param (`0` → unset).
     /// Retained for the `describe_resolved` footer (shows the operator
     /// the configured cap); the per-invocation row count now comes from
@@ -1845,10 +1804,6 @@ struct CqlBatchDispenser {
 impl OpDispenser for CqlBatchDispenser {
     fn describe(&self) -> Option<String> {
         Some(format!("CQL batch: {}", flatten_one_line(&self.stmt_text)))
-    }
-
-    fn canonical_kernel(&self) -> Option<&std::sync::Arc<dyn polydat::Kernel>> {
-        Some(&self.canonical_kernel)
     }
 
     fn describe_resolved(&self, wires: &dyn nmbrs_runtime::wires::WireSource) -> Option<String> {

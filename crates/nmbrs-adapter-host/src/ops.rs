@@ -69,7 +69,6 @@ impl DriverAdapter for HostAdapter {
                 op: template.name.clone(),
                 spec,
                 latest: Mutex::new(None),
-                kernel: parent,
             }) as Box<dyn OpDispenser>)
         })
     }
@@ -123,8 +122,6 @@ pub struct HostDispenser {
     spec: OpSpec,
     /// The op's last measurement, which its gauges report.
     latest: Mutex<Option<Latest>>,
-    /// The op-template kernel the op was mapped against.
-    kernel: Arc<dyn Kernel>,
 }
 
 /// What an op last measured.
@@ -205,10 +202,6 @@ fn op_error(name: &str, message: String) -> ExecutionError {
 }
 
 impl OpDispenser for HostDispenser {
-    fn canonical_kernel(&self) -> Option<&Arc<dyn Kernel>> {
-        Some(&self.kernel)
-    }
-
     fn execute<'a>(
         &'a self,
         _cycle: u64,

@@ -1,0 +1,94 @@
+#!/usr/bin/env nmbrs
+# relevancy_expected_from_shared.yaml — ground truth that arrives in a
+# wire some other op wrote.
+#
+# `relevancy.expected` names the wire the ground truth is read from on
+# every cycle. It is a name, in braces or bare, and never a value.
+#
+# Here the truth is not computed by the probing op's phase. A first
+# phase reads it from a response and leaves it in the root `shared`
+# wire `truth`; the probing phase reads that wire. To the probing op
+# `truth` is an input, already holding a value when the op is built.
+# Written in braces, `expected: "{truth}"` used to be replaced by that
+# value while the op was built, and the op then looked for a wire
+# named `7,3` (SRD-121 §9).
+#
+# The bare spelling, `expected: truth`, names the same wire. On an op
+# with no bindings of its own it used not to reach a wire of an outer
+# scope at all: only a name in braces was seen as a reference to it.
+#
+# Each probe returns ids 7 and 9. Against the truth {7, 3} at k=2 that
+# is one of two: recall 0.5, in both spellings.
+
+bindings: |
+  shared truth: str := ""
+
+scenarios:
+  default:
+    - learn_truth
+    - probe_braced
+    - probe_bare
+
+phases:
+  learn_truth:
+    cycles: 1
+    concurrency: 1
+    ops:
+      fetch:
+        adapter: testkit
+        stmt: "TRUTH"
+        result-body: {"answer": "7,3"}
+        result:
+          truth: answer
+
+  probe_braced:
+    cycles: 4
+    concurrency: 1
+    ops:
+      search:
+        adapter: testkit
+        stmt: "SEARCH"
+        result-body:
+          - id: 7
+          - id: 9
+        evaluations:
+          relevancy:
+            actual: id
+            expected: "{truth}"
+            k: 2
+            r: 2
+            functions: [recall]
+
+  probe_bare:
+    cycles: 4
+    concurrency: 1
+    ops:
+      search:
+        adapter: testkit
+        stmt: "SEARCH"
+        result-body:
+          - id: 7
+          - id: 9
+        evaluations:
+          relevancy:
+            actual: id
+            expected: truth
+            k: 2
+            r: 2
+            functions: [recall]
+
+# ─── what `nmbrs check` verifies of this workload ───
+#
+# All three phases complete, and the recall each probe measured is the
+# one-of-two its ids score against the truth the first phase left.
+#@ case each_probe_reads_the_truth_another_op_left
+#@   run
+#@   expect 3 completed, 0 failed
+#@   metric recall_mean{phase="probe_braced"}
+#@     is 0.5
+#@     within 0
+#@     series one
+#@   metric recall_mean{phase="probe_bare"}
+#@     is 0.5
+#@     within 0
+#@     series one

@@ -20,6 +20,7 @@ use nmbrs_metrics::labels::Labels;
 use nmbrs_runtime::adapter::{
     ExecCtx, ExecutionError, OpDispenser, OpResult, ResolvedFields, ResultBody,
 };
+use nmbrs_runtime::bound_op::OpBinding;
 use nmbrs_runtime::fixture::ScopeFixture;
 use nmbrs_runtime::validation::{ValidatingDispenser, ValidationMetrics};
 use nmbrs_runtime::wires::WireSource;
@@ -108,14 +109,25 @@ impl WireSource for CycleValues {
 /// A program declaring the three wires, so the wrapper's
 /// construction-time pull registration finds them.
 fn program() -> Arc<PolydatProgram> {
-    compile_polydat_interpreter(
-        "input cycle: u64\n\
-         extern ground_truth: str =\"\"\n\
-         extern admitted: admitted_rows\n\
-         extern admitted_count: u64 = 0\n",
+    compile_polydat_interpreter(PROBE_WIRES)
+        .expect("the wires a predicated probe reads")
+        .into_program()
+}
+
+/// The wires a predicated probe reads.
+const PROBE_WIRES: &str = "input cycle: u64\n\
+                           extern ground_truth: str =\"\"\n\
+                           extern admitted: admitted_rows\n\
+                           extern admitted_count: u64 = 0\n";
+
+/// An op with no matter of its own, bound against a phase compiled from
+/// `source`: what the validation wrapper reads construction-time values
+/// from and resolves its names against.
+fn bind_op_under(source: &str) -> OpBinding {
+    nmbrs_runtime::synthesis::OpBuilder::new(
+        compile_polydat_interpreter(source).expect("the phase compiles"),
     )
-    .expect("the wires a predicated probe reads")
-    .into_program()
+    .bind_op("op")
 }
 
 /// A filtered probe at depth `k`, retrieval window `r`, with the given
@@ -146,13 +158,13 @@ fn wrap(
     target: Vec<i64>,
     op: &nmbrs_workload::model::ParsedOp,
 ) -> Result<(Arc<dyn OpDispenser>, Arc<ValidationMetrics>), String> {
-    let program = program();
-    let mut fx = ScopeFixture::new(program.clone());
+    let binding = bind_op_under(PROBE_WIRES);
+    let mut fx = ScopeFixture::new(binding.program().clone());
     let (wrapped, metrics) = ValidatingDispenser::wrap(
         Arc::new(Returns(target)),
         op,
         &Labels::of("session", "test"),
-        Some(program.as_ref()),
+        &binding,
         &mut fx,
     )?;
     Ok((wrapped, metrics.expect("an evaluation was declared")))

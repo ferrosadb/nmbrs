@@ -140,6 +140,7 @@ specifies how the kernel runs.
 - [SRD 118: Host Measurement](SRD/118_host_measurement.md) *(IMPLEMENTED)* — measuring the machine under the workload: the session sampler (`sysmon=`) publishes host gauges any phase can read, control groups among them; the `host` adapter measures a directory's disk space or reads the host's counters from an op; `phase_samples` reads a host series over each phase; and a phase designates host measures for its report row.
 - [SRD 119: User Preferences](SRD/119_user_preferences.md) *(DRAFT)* — a preferences file at `~/.config/nmbrs/preferences.yaml` holding standing defaults for CLI flags, never workload params; below the command line and the environment, and logged wherever it is used.
 - [SRD 120: Measured-Value Rules](SRD/120_measured_value_rules.md) *(IMPLEMENTED)* — a `metric` rule in a workload's verification states a metrics query and what its result must be, with a required series policy so an empty result cannot pass; evaluated by `nmbrs metrics assert` against the case's own session.
+- [SRD 121: A Bound Op Owns Its Program](SRD/121_bound_op.md) *(IMPLEMENTED)* — the dispenser, the program it was bound against and its pull plan are one object the runtime makes; no dispenser reports its kernel. Amends SRD-68 I-3.
 
 ## Design-discussion docs
 

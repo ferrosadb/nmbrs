@@ -516,10 +516,10 @@ impl ValidatingDispenser {
         inner: Arc<dyn OpDispenser>,
         template: &nmbrs_workload::model::ParsedOp,
         labels: &Labels,
-        program: Option<&polydat::kernel::PolydatProgram>,
+        binding: &crate::bound_op::OpBinding,
         fx: &mut crate::fixture::ScopeFixture,
     ) -> Result<WrappedDispenser, String> {
-        Self::wrap_in_cells(inner, template, labels, program, fx, None)
+        Self::wrap_in_cells(inner, template, labels, binding, fx, None)
     }
 
     /// As [`Self::wrap`], for an op that places its measurements in
@@ -529,43 +529,52 @@ impl ValidatingDispenser {
         inner: Arc<dyn OpDispenser>,
         template: &nmbrs_workload::model::ParsedOp,
         labels: &Labels,
-        program: Option<&polydat::kernel::PolydatProgram>,
+        binding: &crate::bound_op::OpBinding,
         fx: &mut crate::fixture::ScopeFixture,
         cells: Option<Arc<crate::op_cells::OpCells>>,
     ) -> Result<WrappedDispenser, String> {
-        // SRD-68 Push 5c-cleanup: validation wrapper does its own
-        // construction-time resolution of `{name}` placeholders
-        // in op.params against the dispenser's canonical kernel.
-        // This replaces the legacy `resolve_placeholders_in_params_only`
-        // bulk pass at the executor layer — each wrapper now
-        // resolves against its own dispenser's canonical kernel
-        // rather than a shared activity-layer parent. Per-cycle
-        // binding names (e.g. `relevancy.expected = "{ground_truth}"`)
-        // pass through unchanged; the wrapper registers them on
-        // the fixture for cycle-time pulls below.
-        let template_owned: nmbrs_workload::model::ParsedOp;
-        let canonical_kernel = inner.canonical_kernel();
-        let template = if let Some(canonical) = &canonical_kernel {
-            let mut t = template.clone();
-            crate::scope::resolve_placeholders_in_op_params(&mut t, canonical.as_ref())?;
-            template_owned = t;
-            &template_owned
-        } else {
-            template
+        // `{name}` placeholders in the op's params are resolved here,
+        // once, against the kernel the op is bound against (SRD-68,
+        // SRD-121). Per-cycle binding names (e.g.
+        // `relevancy.expected = "{ground_truth}"`) pass through
+        // unchanged; the wrapper registers them on the fixture for
+        // cycle-time pulls below.
+        //
+        // `relevancy.expected` is not a value. It names the wire the
+        // ground truth is read from every cycle, in braces or bare, so
+        // it is set aside while the values are resolved. Resolving it
+        // would replace the name of an input wire (a capture, a source
+        // field) with whatever that input held before any cycle ran.
+        let template = &{
+            let mut resolved = template.clone();
+            let expected = resolved
+                .params
+                .get_mut("relevancy")
+                .and_then(|r| r.as_object_mut())
+                .and_then(|r| r.remove("expected"));
+            crate::scope::resolve_placeholders_in_op_params(
+                &mut resolved,
+                binding.kernel().as_ref(),
+            )?;
+            if let (Some(expected), Some(relevancy)) = (
+                expected,
+                resolved
+                    .params
+                    .get_mut("relevancy")
+                    .and_then(|r| r.as_object_mut()),
+            ) {
+                relevancy.insert("expected".to_string(), expected);
+            }
+            resolved
         };
         let assertions = parse_assertions(template);
-        // Bare wire-name forms in `k:` / `r:` resolve against the
-        // canonical kernel at wrap time (one-shot, same as the
-        // pre-existing `{k}` text-template substitution). The
-        // canonical kernel reads as a `WireSource` through
-        // `KernelWires` (SRD-68 Push 1); no per-cycle freshness because
-        // k / r are phase-constants by contract.
-        let canonical_wires = canonical_kernel
-            .as_ref()
-            .map(|k| crate::wires::KernelWires(k.as_ref()));
-        let wires_for_parse: Option<&dyn WireSource> =
-            canonical_wires.as_ref().map(|w| w as &dyn WireSource);
-        let relevancy = parse_relevancy(template, program, wires_for_parse)?;
+        // Bare wire-name forms in `k:` / `r:` resolve against the same
+        // kernel at wrap time, read as a `WireSource` through
+        // `KernelWires` (SRD-68 Push 1). There is no per-cycle freshness
+        // because k / r are phase-constants by contract.
+        let binding_wires = crate::wires::KernelWires(binding.kernel().as_ref());
+        let program = binding.program();
+        let relevancy = parse_relevancy(template, &binding_wires)?;
         let admission = crate::admission::parse_admission(template)?;
         let strict = template.params.get("strict").map_or(Ok(false), |v| {
             nmbrs_workload::boolean::json_bool("strict", v)
@@ -611,7 +620,9 @@ impl ValidatingDispenser {
             crate::admission::require_admitted_rows(
                 &template.name,
                 wire,
-                program.and_then(|p| p.output_port_type(wire).or_else(|| p.input_port_type(wire))),
+                program
+                    .output_port_type(wire)
+                    .or_else(|| program.input_port_type(wire)),
             )?;
             fx.register_pull(&cfg.admitted_wire)
                 .map_err(|e| format!("op '{op}' admission.admitted: {e}", op = template.name))?;
@@ -1334,8 +1345,7 @@ const RELEVANCY_VOCAB: &[&str] = &["actual", "expected", "k", "r", "admitted", "
 /// ```
 fn parse_relevancy(
     template: &nmbrs_workload::model::ParsedOp,
-    _program: Option<&polydat::kernel::PolydatProgram>,
-    wires: Option<&dyn WireSource>,
+    wires: &dyn WireSource,
 ) -> Result<Option<RelevancyConfig>, String> {
     let Some(rel) = template.params.get("relevancy") else {
         return Ok(None);
@@ -1504,7 +1514,7 @@ fn parse_relevancy(
 fn parse_count_param(
     val: Option<&serde_json::Value>,
     field_label: &str,
-    wires: Option<&dyn WireSource>,
+    wires: &dyn WireSource,
 ) -> Result<Option<u64>, String> {
     let Some(v) = val else {
         return Ok(None);
@@ -1535,14 +1545,13 @@ fn parse_count_param(
              single-read-path resolver should have substituted it from the kernel."
         ));
     }
-    // Bare wire-name form: post-SRD-68 follow-up. When `k:` or `r:`
-    // names a bare identifier and the canonical kernel knows it,
-    // read the value at wrap time. Same one-shot evaluation as the
-    // legacy `{k}` text-template form, but without the placeholder
-    // wrapper. Numeric strings ("100") fall through to the parse
-    // below — they're literals, not wire references.
-    if let Some(wires) = wires
-        && is_bare_ident(trimmed)
+    // Bare wire-name form. When `k:` or `r:` names a bare identifier
+    // and the kernel the op is bound against knows it, read the value
+    // at wrap time. Same one-shot evaluation as the `{k}`
+    // text-template form, but without the placeholder wrapper. Numeric
+    // strings ("100") fall through to the parse below: they are
+    // literals, not wire references.
+    if is_bare_ident(trimmed)
         && let Some(value) = wires.get(trimmed)
     {
         return value_to_u64_for_count(value)
@@ -2175,7 +2184,9 @@ mod tests {
                 "functions": ["recall", "precision", "f1"]
             }),
         );
-        let config = parse_relevancy(&template, None, None).unwrap().unwrap();
+        let config = parse_relevancy(&template, &crate::wires::NULL_WIRES)
+            .unwrap()
+            .unwrap();
         assert_eq!(config.actual_field, "key");
         assert_eq!(config.expected_binding, "{ground_truth}");
         assert_eq!(config.k, 10);
@@ -2202,7 +2213,9 @@ mod tests {
                 "functions": ["recall"],
             }),
         );
-        let config = parse_relevancy(&template, None, None).unwrap().unwrap();
+        let config = parse_relevancy(&template, &crate::wires::NULL_WIRES)
+            .unwrap()
+            .unwrap();
         assert_eq!(config.k, 10);
         assert_eq!(config.r, Some(100));
     }
@@ -2219,7 +2232,9 @@ mod tests {
                 "r": "100",
             }),
         );
-        let config = parse_relevancy(&template, None, None).unwrap().unwrap();
+        let config = parse_relevancy(&template, &crate::wires::NULL_WIRES)
+            .unwrap()
+            .unwrap();
         assert_eq!(config.k, 10);
         assert_eq!(config.r, Some(100));
     }
@@ -2227,13 +2242,17 @@ mod tests {
     #[test]
     fn parse_relevancy_missing() {
         let template = nmbrs_workload::model::ParsedOp::simple("test", "INSERT");
-        assert!(parse_relevancy(&template, None, None).unwrap().is_none());
+        assert!(
+            parse_relevancy(&template, &crate::wires::NULL_WIRES)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
     fn parse_relevancy_k_and_r_accept_bare_wire_names() {
-        // Post-SRD-68 follow-up: `k: k` (bare wire-name) resolves
-        // against the canonical kernel at wrap time. Same one-shot
+        // `k: k` (bare wire-name) resolves against the kernel the op
+        // is bound against, at wrap time. Same one-shot
         // evaluation as the `{k}` text-template form but without
         // the placeholder braces.
         let kernel = crate::scope_kernel::ScopeKernel::compile(
@@ -2255,18 +2274,16 @@ mod tests {
                 "functions": ["recall"],
             }),
         );
-        let config = parse_relevancy(&template, None, Some(wires))
-            .unwrap()
-            .unwrap();
+        let config = parse_relevancy(&template, wires).unwrap().unwrap();
         assert_eq!(config.k, 10, "bare `k:` resolved through wires");
         assert_eq!(config.r, Some(100), "bare `r:` resolved through wires");
     }
 
     #[test]
-    fn parse_relevancy_bare_name_falls_through_to_int_parse_when_no_kernel() {
-        // Without a canonical kernel (no wires available), a bare
-        // identifier in `k:` errors clearly — it can't be a wire
-        // reference and isn't a valid integer either.
+    fn parse_relevancy_bare_name_falls_through_to_int_parse_when_no_wire_has_it() {
+        // A bare identifier in `k:` that names no wire of the op's
+        // kernel errors clearly: it is not a wire reference and is not
+        // a valid integer either.
         let mut template = nmbrs_workload::model::ParsedOp::simple("test", "SELECT key FROM t");
         template.params.insert(
             "relevancy".into(),
@@ -2277,7 +2294,7 @@ mod tests {
                 "functions": ["recall"],
             }),
         );
-        let err = parse_relevancy(&template, None, None).unwrap_err();
+        let err = parse_relevancy(&template, &crate::wires::NULL_WIRES).unwrap_err();
         assert!(
             err.contains("'k' is not a valid non-negative integer"),
             "diagnostic should describe the parse failure: {err}"

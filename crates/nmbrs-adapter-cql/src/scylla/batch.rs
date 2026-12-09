@@ -39,17 +39,6 @@ use super::{ScyllaResultBody, binders, format_cql_error, op_error};
 use crate::common::size_estimator;
 
 pub(super) struct ScyllaBatchDispenser {
-    /// The op-template kernel this dispenser was mapped against
-    /// (SRD-13d §"op templates are scopes").
-    ///
-    /// Load-bearing, not decorative: the executor materialises one per-fiber
-    /// kernel per dispenser FROM this program, and the wrapper-side `PullPlan`
-    /// is built against the very same op-template program. Returning `None`
-    /// here leaves the per-op slot empty, the plan falls back to the phase
-    /// kernel, and its output indices then address the WRONG program — reading
-    /// a neighbouring metric where the index happens to be in range and
-    /// panicking the pull plan where it is not.
-    canonical_kernel: Arc<dyn polydat::Kernel>,
     session: Arc<Session>,
     /// Pre-prepared inner statement (consistency + modifiers
     /// already applied at `map_op` time). Same dispenser-init
@@ -118,7 +107,6 @@ pub(super) struct ScyllaBatchDispenser {
 impl ScyllaBatchDispenser {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        canonical_kernel: Arc<dyn polydat::Kernel>,
         session: Arc<Session>,
         prepared: Arc<PreparedStatement>,
         stmt_text: String,
@@ -146,7 +134,6 @@ impl ScyllaBatchDispenser {
             modifiers,
             retry_safe,
             fragments,
-            canonical_kernel,
         }
     }
 
@@ -231,9 +218,6 @@ impl ScyllaBatchDispenser {
 }
 
 impl OpDispenser for ScyllaBatchDispenser {
-    fn canonical_kernel(&self) -> Option<&std::sync::Arc<dyn polydat::Kernel>> {
-        Some(&self.canonical_kernel)
-    }
     fn rows_per_op(&self) -> usize {
         self.n
     }

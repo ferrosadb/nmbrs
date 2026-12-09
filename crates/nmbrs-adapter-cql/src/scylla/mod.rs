@@ -119,20 +119,60 @@ impl ScyllaCqlAdapter {
                  manages reconnection internally"
             );
         }
-        if !config.keyspace.is_empty() {
-            builder = builder.use_keyspace(config.keyspace.clone(), false);
-        }
 
+        // Connect without a keyspace, then bind the configured one only
+        // when the cluster has it, as the cassandra-cpp engine does. A
+        // keyspace that does not exist yet is the normal state before a
+        // schema phase creates it; asking the driver to connect into it
+        // fails the whole session for an expected condition.
         let session = builder
             .build()
             .await
             .map_err(|e| format!("scylla connect: {e}"))?;
+        if !config.keyspace.is_empty() {
+            if keyspace_exists(&session, &config.keyspace)
+                .await
+                .map_err(|e| format!("scylla connect: look up the keyspace: {e}"))?
+            {
+                session
+                    .use_keyspace(config.keyspace.clone(), true)
+                    .await
+                    .map_err(|e| {
+                        format!(
+                            "scylla connect: connect to keyspace '{}': {e}",
+                            config.keyspace
+                        )
+                    })?;
+            } else {
+                nmbrs_runtime::observer::log(
+                    nmbrs_runtime::observer::LogLevel::Info,
+                    &format!(
+                        "cql/scylla: keyspace '{}' does not exist yet; the session starts without one",
+                        config.keyspace
+                    ),
+                );
+            }
+        }
         Ok(Self {
             session: Arc::new(session),
             config: config.clone(),
             consistency,
         })
     }
+}
+
+/// Whether the cluster has a keyspace named exactly `name`, read from
+/// `system_schema.keyspaces` on a session bound to no keyspace.
+async fn keyspace_exists(session: &Session, name: &str) -> Result<bool, String> {
+    let result = session
+        .query_unpaged(
+            "SELECT keyspace_name FROM system_schema.keyspaces WHERE keyspace_name = ?",
+            (name,),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    let rows = result.into_rows_result().map_err(|e| e.to_string())?;
+    Ok(rows.rows_num() > 0)
 }
 
 impl DriverAdapter for ScyllaCqlAdapter {
@@ -295,7 +335,6 @@ impl DriverAdapter for ScyllaCqlAdapter {
 
             match mode {
                 OpMode::Raw => Ok(Box::new(raw::ScyllaRawDispenser::new(
-                    parent.clone(),
                     self.session.clone(),
                     self.consistency,
                     stmt_text,
@@ -453,7 +492,6 @@ impl DriverAdapter for ScyllaCqlAdapter {
 
                     match mode {
                         OpMode::Prepared => Ok(Box::new(prepared::ScyllaPreparedDispenser::new(
-                            parent.clone(),
                             self.session.clone(),
                             prepared_arc,
                             prepared_text,
@@ -539,7 +577,6 @@ impl DriverAdapter for ScyllaCqlAdapter {
                                     >,
                                 >(&*parent, template.name.clone())?;
                             Ok(Box::new(batch::ScyllaBatchDispenser::new(
-                                parent.clone(),
                                 self.session.clone(),
                                 prepared_arc,
                                 prepared_text,

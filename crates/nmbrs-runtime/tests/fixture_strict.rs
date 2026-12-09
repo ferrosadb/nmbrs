@@ -20,26 +20,34 @@ use nmbrs_metrics::labels::Labels;
 use nmbrs_runtime::adapter::{
     ExecCtx, ExecutionError, OpDispenser, OpResult, ResolvedFields, ResultBody,
 };
+use nmbrs_runtime::bound_op::OpBinding;
 use nmbrs_runtime::fixture::ScopeFixture;
 use nmbrs_runtime::validation::ValidatingDispenser;
 use nmbrs_runtime::wrappers::{ConditionalDispenser, DelayDispenser, WhileWrapper};
 use polydat::dsl::compile::compile_polydat_interpreter;
 use polydat::kernel::PolydatProgram;
 
-/// Minimal program with `cycle` + `ground_truth: Str` extern.
-fn program_with_gt() -> Arc<PolydatProgram> {
-    compile_polydat_interpreter(
-        "input cycle: u64\n\
-         extern ground_truth: str =\"\"\n",
+/// A phase with one extern, `ground_truth`.
+const WITH_GT: &str = "input cycle: u64\n\
+                       extern ground_truth: str =\"\"\n";
+
+/// A phase with no externs.
+const MINIMAL: &str = "input cycle: u64\n";
+
+/// An op with no matter of its own, bound against a phase compiled from
+/// `source`: what the validation wrapper reads construction-time values
+/// from and resolves its names against.
+fn bind_op_under(source: &str) -> OpBinding {
+    nmbrs_runtime::synthesis::OpBuilder::new(
+        compile_polydat_interpreter(source).expect("the phase compiles"),
     )
-    .expect("compile_polydat_interpreter")
-    .into_program()
+    .bind_op("op")
 }
 
 /// Program with no externs — every wrapper that registers any
 /// non-`cycle` name will fail.
 fn program_minimal() -> Arc<PolydatProgram> {
-    compile_polydat_interpreter("input cycle: u64\n")
+    compile_polydat_interpreter(MINIMAL)
         .expect("compile_polydat_interpreter")
         .into_program()
 }
@@ -89,13 +97,12 @@ fn relevancy_template(expected: &str) -> nmbrs_workload::model::ParsedOp {
 
 #[test]
 fn validation_unknown_expected_binding_errors_loud() {
-    let program = program_minimal();
-    let mut fx = ScopeFixture::new(program.clone());
+    let binding = bind_op_under(MINIMAL);
+    let mut fx = ScopeFixture::new(binding.program().clone());
     let template = relevancy_template("{not_a_thing}");
     let inner: Arc<dyn OpDispenser> = Arc::new(NoopDispenser);
     let labels = Labels::of("session", "test");
-    let result =
-        ValidatingDispenser::wrap(inner, &template, &labels, Some(program.as_ref()), &mut fx);
+    let result = ValidatingDispenser::wrap(inner, &template, &labels, &binding, &mut fx);
     let err = match result {
         Ok(_) => panic!("wrap should have errored on unknown binding"),
         Err(e) => e,
@@ -112,14 +119,13 @@ fn validation_unknown_expected_binding_errors_loud() {
 
 #[test]
 fn validation_known_expected_binding_succeeds() {
-    let program = program_with_gt();
-    let mut fx = ScopeFixture::new(program.clone());
+    let binding = bind_op_under(WITH_GT);
+    let mut fx = ScopeFixture::new(binding.program().clone());
     let template = relevancy_template("{ground_truth}");
     let inner: Arc<dyn OpDispenser> = Arc::new(NoopDispenser);
     let labels = Labels::of("session", "test");
-    let (_wrapped, vm) =
-        ValidatingDispenser::wrap(inner, &template, &labels, Some(program.as_ref()), &mut fx)
-            .expect("wrap with known binding should succeed");
+    let (_wrapped, vm) = ValidatingDispenser::wrap(inner, &template, &labels, &binding, &mut fx)
+        .expect("wrap with known binding should succeed");
     assert!(vm.is_some(), "relevancy declared → metrics created");
     let plan = fx.seal();
     assert_eq!(plan.len(), 1);
@@ -287,7 +293,8 @@ fn delay_unknown_name_errors_loud() {
 fn duplicate_registration_is_idempotent_across_consumers() {
     // Register the same name from two different consumers' wraps;
     // expect the plan to deduplicate to a single entry.
-    let program = program_with_gt();
+    let binding = bind_op_under(WITH_GT);
+    let program = binding.program().clone();
     let mut fx = ScopeFixture::new(program.clone());
 
     // Validation registers `ground_truth`.
@@ -295,8 +302,7 @@ fn duplicate_registration_is_idempotent_across_consumers() {
     let inner: Arc<dyn OpDispenser> = Arc::new(NoopDispenser);
     let labels = Labels::of("session", "test");
     let (validated, _vm) =
-        ValidatingDispenser::wrap(inner, &template, &labels, Some(program.as_ref()), &mut fx)
-            .unwrap();
+        ValidatingDispenser::wrap(inner, &template, &labels, &binding, &mut fx).unwrap();
 
     // Delay hijacks the same name — contrived but the
     // idempotency rule must hold regardless of intent.

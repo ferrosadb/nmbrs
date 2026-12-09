@@ -305,7 +305,10 @@ impl DriverAdapter for HttpAdapter {
     fn map_op<'a>(
         &'a self,
         template: &'a ParsedOp,
-        parent: std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>,
+        // Every field of this adapter's ops is read at cycle time,
+        // through the wires of the kernel the runtime bound the op
+        // against; nothing is read from it here.
+        _parent: std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Box<dyn OpDispenser>, String>> + Send + 'a>,
     > {
@@ -429,7 +432,6 @@ impl DriverAdapter for HttpAdapter {
                 base_url: self.base_url.clone(),
                 method,
                 content_type,
-                canonical_kernel: parent,
                 uri_template,
                 body_template,
                 headers_template,
@@ -449,8 +451,6 @@ struct HttpDispenser {
     base_url: Option<String>,
     method: String,
     content_type: String,
-    /// SRD-68 invariant I-3: dispenser-owned canonical Polydat Kernel.
-    canonical_kernel: std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>,
     /// Cycle-time templates rendered through `substitute_via_wires`.
     /// `uri` is mandatory; `body` and `headers` are optional.
     uri_template: Option<String>,
@@ -480,10 +480,6 @@ struct HttpDispenser {
 }
 
 impl OpDispenser for HttpDispenser {
-    fn canonical_kernel(&self) -> Option<&std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>> {
-        Some(&self.canonical_kernel)
-    }
-
     fn execute<'a>(
         &'a self,
         _cycle: u64,

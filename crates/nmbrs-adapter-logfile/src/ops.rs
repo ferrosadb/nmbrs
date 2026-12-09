@@ -71,7 +71,6 @@ impl DriverAdapter for LogfileAdapter {
                 registry: self.registry.clone(),
                 spec,
                 bound,
-                kernel: parent,
             }) as Box<dyn OpDispenser>)
         })
     }
@@ -153,8 +152,6 @@ pub struct LogfileDispenser {
     registry: Arc<TailRegistry>,
     spec: OpSpec,
     bound: OnceLock<Result<Bound, String>>,
-    /// The op-template kernel the op was mapped against.
-    kernel: Arc<dyn Kernel>,
 }
 
 fn adapter_error(name: &str, message: String) -> ExecutionError {
@@ -286,10 +283,6 @@ fn insert_match(body: &mut Map<String, Value>, rule: &RuleState, record: &MatchR
 }
 
 impl OpDispenser for LogfileDispenser {
-    fn canonical_kernel(&self) -> Option<&Arc<dyn Kernel>> {
-        Some(&self.kernel)
-    }
-
     fn execute<'a>(
         &'a self,
         _cycle: u64,

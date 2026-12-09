@@ -23,6 +23,7 @@ use nmbrs_metrics::labels::Labels;
 use nmbrs_runtime::adapter::{
     ExecCtx, ExecutionError, OpDispenser, OpResult, ResolvedFields, ResultBody,
 };
+use nmbrs_runtime::bound_op::OpBinding;
 use nmbrs_runtime::fixture::{PullPlan, ResolvedPulls, ScopeFixture};
 use nmbrs_runtime::validation::ValidatingDispenser;
 use nmbrs_runtime::wires::CycleWires;
@@ -102,12 +103,23 @@ impl OpDispenser for FixedBodyDispenser {
 /// slot; tests inject the ground-truth value via `set_input` per
 /// cycle.
 fn make_gt_program() -> Arc<PolydatProgram> {
-    let kernel = compile_polydat_interpreter(
-        "input cycle: u64\n\
-         extern ground_truth: str =\"\"\n",
-    )
-    .expect("compile_polydat_interpreter extern declaration");
+    let kernel = compile_polydat_interpreter(WITH_GT)
+        .expect("compile_polydat_interpreter extern declaration");
     kernel.into_program()
+}
+
+/// A phase with one extern, `ground_truth`.
+const WITH_GT: &str = "input cycle: u64\n\
+                       extern ground_truth: str =\"\"\n";
+
+/// An op with no matter of its own, bound against a phase compiled from
+/// `source`: what the validation wrapper reads construction-time values
+/// from and resolves its names against.
+fn bind_op_under(source: &str) -> OpBinding {
+    nmbrs_runtime::synthesis::OpBuilder::new(
+        compile_polydat_interpreter(source).expect("the phase compiles"),
+    )
+    .bind_op("op")
 }
 
 /// Build a ParsedOp that carries a `relevancy:` block.
@@ -147,18 +159,17 @@ fn snapshot_mean(
 /// `PolydatState` that has had `ground_truth` injected via `set_input`.
 fn wrap_with_relevancy(
     inner: Arc<dyn OpDispenser>,
-    program: &Arc<PolydatProgram>,
     template: &nmbrs_workload::model::ParsedOp,
 ) -> (
     Arc<dyn OpDispenser>,
     Arc<nmbrs_runtime::validation::ValidationMetrics>,
     PullPlan,
 ) {
-    let mut fx = ScopeFixture::new(program.clone());
+    let binding = bind_op_under(WITH_GT);
+    let mut fx = ScopeFixture::new(binding.program().clone());
     let labels = Labels::of("session", "test");
-    let (validated, vm) =
-        ValidatingDispenser::wrap(inner, template, &labels, Some(program.as_ref()), &mut fx)
-            .expect("wrap should succeed");
+    let (validated, vm) = ValidatingDispenser::wrap(inner, template, &labels, &binding, &mut fx)
+        .expect("wrap should succeed");
     let plan = fx.seal();
     let vm = vm.expect("relevancy declared — metrics should be created");
     (validated, vm, plan)
@@ -212,7 +223,7 @@ async fn perfect_recall_when_keys_match_ground_truth() {
     let inner: Arc<dyn OpDispenser> = Arc::new(FixedBodyDispenser {
         keys: returned_keys,
     });
-    let (validated, vm, plan) = wrap_with_relevancy(inner, &program, &template);
+    let (validated, vm, plan) = wrap_with_relevancy(inner, &template);
 
     let gt_string = format!(
         "[{}]",
@@ -251,7 +262,7 @@ async fn zero_recall_when_returned_keys_do_not_match() {
     let inner: Arc<dyn OpDispenser> = Arc::new(FixedBodyDispenser {
         keys: returned_keys,
     });
-    let (validated, vm, plan) = wrap_with_relevancy(inner, &program, &template);
+    let (validated, vm, plan) = wrap_with_relevancy(inner, &template);
 
     let gt_string = format!(
         "[{}]",
@@ -315,7 +326,7 @@ async fn averaged_recall_across_three_cycles() {
     let multi: Arc<dyn OpDispenser> = Arc::new(MultiBodyDispenser {
         per_cycle_keys: vec![gt.to_vec(), half, none],
     });
-    let (validated, vm, plan) = wrap_with_relevancy(multi, &program, &template);
+    let (validated, vm, plan) = wrap_with_relevancy(multi, &template);
 
     let gt_string = format!(
         "[{}]",
@@ -393,7 +404,7 @@ async fn zero_recall_when_column_name_does_not_match() {
     let program = make_gt_program();
     let template = make_template_with_relevancy(4);
     let inner: Arc<dyn OpDispenser> = Arc::new(WrongColumnDispenser);
-    let (validated, vm, plan) = wrap_with_relevancy(inner, &program, &template);
+    let (validated, vm, plan) = wrap_with_relevancy(inner, &template);
 
     let pulls = pulls_with_gt_string(&program, &plan, "[1,2,3,4]");
     let fields = ResolvedFields::new(Vec::new(), Vec::new());
@@ -435,7 +446,7 @@ async fn zero_recall_when_body_is_empty() {
     let program = make_gt_program();
     let template = make_template_with_relevancy(10);
     let inner: Arc<dyn OpDispenser> = Arc::new(NoBodyDispenser);
-    let (validated, vm, plan) = wrap_with_relevancy(inner, &program, &template);
+    let (validated, vm, plan) = wrap_with_relevancy(inner, &template);
 
     let pulls = pulls_with_gt_string(&program, &plan, "[1,2,3]");
     let fields = ResolvedFields::new(Vec::new(), Vec::new());

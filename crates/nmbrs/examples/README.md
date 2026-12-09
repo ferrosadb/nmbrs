@@ -45,6 +45,7 @@ runnable, but the per-theme demos above them are the better starting point.
 - `scenario_set_iter_var/` — `set:` shadows reading an outer `for_each` iter-var (6 demos)
 - `shared_cells` — `shared X := <literal>` round-trip
 - `shared_pick_through_for_each` — scope-chain detect-then-pick
+- `relevancy_expected_from_shared` — ground truth read from a `shared` wire another phase's op wrote, as `expected: "{truth}"` and as `expected: truth`; `metric` rules hold each recall to one of two (SRD-121)
 - `scope_coverage` — scope-model matrix *(fixture)*
 
 ### optimizer/ — SRD-86 optimization (see [docs/guide/optimizer.md](../docs/guide/optimizer.md))

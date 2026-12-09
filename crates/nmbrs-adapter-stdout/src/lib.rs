@@ -396,7 +396,10 @@ impl DriverAdapter for StdoutAdapter {
     fn map_op<'a>(
         &'a self,
         template: &'a ParsedOp,
-        parent: std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>,
+        // Every field of this adapter's ops is read at cycle time,
+        // through the wires of the kernel the runtime bound the op
+        // against; nothing is read from it here.
+        _parent: std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Box<dyn OpDispenser>, String>> + Send + 'a>,
     > {
@@ -446,7 +449,6 @@ impl DriverAdapter for StdoutAdapter {
                 header_emitted: self.header_emitted.clone(),
                 color: self.color,
                 channel,
-                canonical_kernel: parent,
                 op_fields,
             }) as Box<dyn OpDispenser>)
         })
@@ -480,11 +482,6 @@ pub struct StdoutDispenser {
     color: bool,
     /// Per-op channel routing. SRD-40b §9.
     channel: StdoutChannel,
-    /// SRD-68 invariant I-3: dispenser-owned canonical Polydat Kernel.
-    /// Stored so the per-fiber fan-out can build per-fiber kernels
-    /// from this dispenser's slot via the standard `build_subscope`
-    /// path (see `OpDispenser::canonical_kernel`).
-    canonical_kernel: std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>,
     /// Op-field templates snapshotted at `map_op` (name + raw
     /// JSON value from the parsed op). At cycle time each entry
     /// is resolved against the per-fiber wires: pure-token
@@ -497,9 +494,6 @@ pub struct StdoutDispenser {
 }
 
 impl OpDispenser for StdoutDispenser {
-    fn canonical_kernel(&self) -> Option<&std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>> {
-        Some(&self.canonical_kernel)
-    }
     fn execute<'a>(
         &'a self,
         _cycle: u64,

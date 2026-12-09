@@ -985,8 +985,8 @@ mod tests {
     fn cycle_wires_resolves_phase_binding_lhs_names() {
         // SRD-68 Push 4b sanity check: a workload's phase
         // binding (e.g. `target_index_table := pick(...)`) becomes
-        // an output on the per-op canonical kernel after
-        // `OpBuilder::canonical_kernel_for_op`. Per-fiber
+        // an output on the kernel the op is bound against
+        // (`OpBuilder::bind_op`). Per-fiber
         // instances built from it via `build_subscope` carry that
         // output. Wrapping such a per-fiber kernel in `CycleWires`
         // and calling `wires.get(phase_binding_name)` returns the

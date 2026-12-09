@@ -1650,57 +1650,12 @@ pub fn build_op_template_scope_kernel(
         }
     }
 
-    // Wire references inside the relevancy block. The validator
-    // resolves `actual:`, `expected:`, `k:`, `r:` at wrap-time
-    // through the dispenser's canonical kernel (parse_count_param
-    // and the `expected_wire_name` path in `validation.rs`).
-    // Strings that are bare identifiers OR `{name}` text-templates
-    // name a wire that must be visible on this op-template kernel;
-    // numeric / integer-literal values aren't wire references and
-    // pass through.
-    // The admission block names wires the same way (SRD-115 §4.8).
-    let evaluation_wire_refs = [
-        (
-            "relevancy",
-            &["actual", "expected", "k", "r", "admitted"][..],
-        ),
-        (crate::admission::PARAM, crate::admission::WIRE_KEYS),
-    ];
-    for (rel, key) in evaluation_wire_refs.iter().flat_map(|(block, keys)| {
-        let rel = op.params.get(*block).and_then(|v| v.as_object());
-        keys.iter().filter_map(move |key| rel.map(|rel| (rel, key)))
-    }) {
-        let Some(val) = rel.get(*key).and_then(|v| v.as_str()) else {
-            continue;
-        };
-        let trimmed = val
-            .trim()
-            .trim_start_matches('{')
-            .trim_end_matches('}')
-            .trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        // Skip numeric literals — `k: 10` is a constant, not a
-        // wire ref.
-        if trimmed.parse::<i64>().is_ok() {
-            continue;
-        }
-        // Bare-identifier check matches the validator's
-        // `is_bare_ident` rule.
-        let bare = trimmed
-            .chars()
-            .next()
-            .map(|c| c.is_ascii_alphabetic() || c == '_')
-            .unwrap_or(false)
-            && trimmed
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_');
-        if !bare {
-            continue;
-        }
-        if !body_locally_declared.contains(trimmed) && !referenced.iter().any(|r| r == trimmed) {
-            referenced.push(trimmed.to_string());
+    // Wire references inside the evaluation blocks, in either
+    // spelling. Each names a wire that must be visible on this
+    // op-template kernel.
+    for name in evaluation_wire_names(op) {
+        if !body_locally_declared.contains(&name) && !referenced.iter().any(|r| r == &name) {
+            referenced.push(name);
         }
     }
 
@@ -2404,6 +2359,18 @@ pub fn build_scope(
         for name in param_refs {
             referenced.insert(name);
         }
+        // The evaluation blocks also name wires bare
+        // (`expected: truth`), which the bind-point scan above does
+        // not see. One the outer scope has is a reference to it, and
+        // is brought in like a braced one. One it does not have is
+        // left to the reader that knows what the key means: `actual`
+        // names a field of the result, and a misspelt wire is refused
+        // by the validation wrapper with the names that exist.
+        for name in evaluation_wire_names(op) {
+            if outer_manifest.iter().any(|entry| entry.name == name) {
+                referenced.insert(name);
+            }
+        }
     }
 
     // Check for final shadowing violations
@@ -2956,7 +2923,7 @@ pub fn build_scope(
 /// Used at phase activation as the single workload-load-time
 /// validation step. Adapters now do their own cycle-time
 /// resolution (CQL: construction-time structural via
-/// `canonical_kernel.lookup` + cycle-time per-cycle via
+/// the kernel `map_op` is given + cycle-time per-cycle via
 /// `WireSource::get`; non-CQL: cycle-time via
 /// `synthesis::resolve_cached →
 /// substitute_bind_points_with_state` against `main_kernel`).
@@ -3127,6 +3094,41 @@ pub fn resolve_placeholders_in_op_params(
 // [`resolve_placeholders_in_op_params`] against the dispenser's
 // own canonical kernel. The workload model is no longer mutated
 // — `OpDispenser::describe()` returns pristine yaml.
+
+/// The evaluation blocks whose keys name wires, with those keys.
+pub(crate) const EVALUATION_WIRE_KEYS: [(&str, &[&str]); 2] = [
+    ("relevancy", &["actual", "expected", "k", "r", "admitted"]),
+    (crate::admission::PARAM, crate::admission::WIRE_KEYS),
+];
+
+/// The names `op`'s evaluation blocks give for wires: the value of each
+/// key of [`EVALUATION_WIRE_KEYS`] that is one identifier, bare
+/// (`expected: truth`) or in braces (`expected: "{truth}"`). A number
+/// (`k: 10`) is a constant and an expression is not a name; neither is
+/// returned. The validation wrapper reads these same keys when the op's
+/// dispenser is built (`validation.rs`).
+pub(crate) fn evaluation_wire_names(op: &ParsedOp) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for (block, keys) in EVALUATION_WIRE_KEYS {
+        let Some(block) = op.params.get(block).and_then(|v| v.as_object()) else {
+            continue;
+        };
+        for key in keys {
+            let Some(value) = block.get(*key).and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let name = value
+                .trim()
+                .trim_start_matches('{')
+                .trim_end_matches('}')
+                .trim();
+            if is_bare_ident(name) && !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    names
+}
 
 /// Scan `ops`' `bindings:` text for the LHS names that get
 /// produced as per-cycle wires. The scan is intentionally
@@ -4397,6 +4399,29 @@ extern keyspace: str
     }
 
     #[test]
+    fn evaluation_wire_names_are_read_bare_and_in_braces() {
+        let mut op = ParsedOp::simple("read", "noop");
+        op.params.insert(
+            "relevancy".into(),
+            serde_json::json!({
+                "actual": "rows",
+                "expected": "{ground_truth}",
+                "k": 10,
+                "r": "100",
+                "admitted": "admitted_count",
+                "functions": ["recall"],
+            }),
+        );
+        // A number, in either YAML form, is a constant. `functions`
+        // is not a key that names a wire.
+        assert_eq!(
+            evaluation_wire_names(&op),
+            vec!["rows", "ground_truth", "admitted_count"]
+        );
+        assert!(evaluation_wire_names(&ParsedOp::simple("plain", "noop")).is_empty());
+    }
+
+    #[test]
     fn op_template_relevancy_k_r_bare_wire_names_cascade() {
         // Post-SRD-68 follow-up: `evaluations.relevancy.{k, r,
         // expected, actual}` accept bare wire-name forms. The
@@ -4473,7 +4498,7 @@ extern keyspace: str
 
         // Each bare-name relevancy wire should resolve through the
         // op-template kernel's lookup — the same path validation.rs
-        // takes at wrap-time via canonical_kernel().lookup(name).
+        // takes at wrap-time against the kernel its op is bound against.
         for name in &["rows", "ground_truth", "k_value", "limit_value"] {
             assert!(
                 kernel.lookup(name).is_some(),

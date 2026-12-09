@@ -1,5 +1,12 @@
 # SRD-68 — Dispenser-Owned Polydat Context and Single-Surface Resolution
 
+**Amended 2026-12-08 by [SRD-121](121_bound_op.md):** invariant I-3 and
+the "Adapter API surface" are rewritten to what shipped. The runtime
+makes an op's kernel before its dispenser and keeps it; the
+`OpDispenser::canonical_kernel` accessor the status and the pushes below
+speak of is removed. Those passages are left as the record of how the
+work was staged.
+
 **Status:** 2026-05-10 — **complete**. Pushes 1–5 shipped end-to-end:
 single resolution surface at cycle time, dispenser-owned canonical
 kernels with construction-time structural resolution, per-fiber
@@ -86,30 +93,31 @@ between adapter code and Polydat runtime mechanics; what the dispenser
 needs from its context is a value lookup by name and (for
 introspection / diagnostics) a list of declared names.
 
-### I-3. Dispenser construction uses two-phase materialisation
+### I-3. An op's kernel is made before its dispenser
 
-The dispenser is constructed with a `SubcontextBuilder`, not a
-ready-made kernel. Construction has two phases:
+The matter of an op template (statement text bind-point references,
+phase `bindings:` block, `result:` block, `metrics:`, `delay:`,
+`condition:`, anything else GK-relevant) is assembled by the synthesis
+pipeline before the activity runs. When the op has matter, its kernel
+is bound under the phase's from the program that matter compiled to.
+When it has none, its kernel is a fork of the phase's. Either way the
+kernel exists before the adapter is asked for a dispenser
+(`OpBuilder::bind_op`).
 
-1. **Matter assembly.** The dispenser walks its op-template
-   structure (statement text bind-point references, phase
-   `bindings:` block, `result:` block, `metrics:`, `delay:`,
-   `condition:`, anything else GK-relevant) and adds the
-   collected matter to the builder.
+`map_op` receives that kernel and performs its one-time
+initialisation against it through the narrow trait (e.g., CQL
+prepared statement compilation, where structural bind points are
+text-substituted into the SQL the dispenser hands to `prepare()`).
+The dispenser keeps the pristine op-template text and the values it
+read. It does not keep the kernel and is never asked for it: the
+runtime holds the kernel with the dispenser it was given to, the
+program that resolves the op's names, and the wrappers' sealed pull
+plan, as one `BoundOp` (SRD-121).
 
-2. **Materialisation.** The builder materialises the kernel. If
-   matter was added, a new subscope kernel layered on the parent
-   is produced. If matter was empty, the builder returns a
-   reference to the parent's kernel — no allocation. This is
-   exactly the SRD-67 path; the dispenser is just another caller.
-
-The dispenser stores the resulting canonical kernel reference and
-the pristine op-template text. It performs any one-time
-initialisation that depends on the kernel (e.g., CQL prepared
-statement compilation, where structural bind points are
-text-substituted into the SQL the dispenser hands to `prepare()`)
-during construction, against its own kernel through the narrow
-trait.
+As first written, this invariant had the dispenser construct its own
+kernel from a `SubcontextBuilder`. That was not built. If an adapter
+is ever to add matter of its own, `map_op` returns the matter for the
+runtime to bind, and still not a kernel.
 
 ### I-4. Per-fiber fan-out via the standard subscope mechanism
 
@@ -284,26 +292,22 @@ op-template name resolution.
 
 ```rust
 trait DriverAdapter {
-    fn map_op(
-        &self,
-        template: &ParsedOp,
-        parent_subcontext: &SubcontextBuilder,
-    ) -> Result<Box<dyn OpDispenser>, String>;
+    fn map_op<'a>(
+        &'a self,
+        template: &'a ParsedOp,
+        parent: Arc<dyn Kernel>,
+    ) -> MapOpFuture<'a>; // Result<Box<dyn OpDispenser>, String>
 }
 ```
 
-The new `parent_subcontext` parameter is a SRD-67
-`SubcontextBuilder` rooted at the phase-scope kernel. Adapters
-that need no Polydat matter of their own simply ignore it (the
-materialisation step returns the parent kernel reference).
-Adapters with op-template matter (CQL prepared, anything that
-honours `bindings:` / `result:` declarations attached to the op)
-add their matter to the builder and materialise.
+`parent` is the kernel the op is bound against (I-3). An adapter with
+construction-time work reads from it: CQL resolves structural bind
+points, builds its modifier chains and verifies its binders against
+it. An adapter whose every field is read at cycle time (HTTP, stdout,
+plotter, testkit) ignores it.
 
-The signature change is mechanical for adapters with no matter
-(HTTP, stdout, plotter, openapi, testkit pass through). CQL is
-the only adapter that materially uses the new parameter in the
-initial migration.
+`OpDispenser` has no accessor for the kernel. The runtime does not ask
+for what it gave (SRD-121 B1).
 
 ---
 

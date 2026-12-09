@@ -18,6 +18,7 @@
 
 use std::sync::{Arc, OnceLock};
 
+use crate::bound_op::{BoundOp, FiberSource, OpBinding, OpScope};
 use crate::fiber_engine::OpTemplateModule;
 use crate::scope_kernel::ScopeKernel;
 use nmbrs_workload::bindpoints::{self, BindPoint, BindQualifier};
@@ -61,48 +62,15 @@ pub struct OpBuilder {
     /// SRD-13d Phase 9 — per-op-template kernel programs keyed
     /// by op name. Populated by [`Self::with_op_template_programs`]
     /// when the runner has materialised op-template kernels in
-    /// the scope tree. Wrappers (e.g. `MetricsDispenser`) look up
-    /// the program for their template via [`Self::program_for_op`]
-    /// and build their `ScopeFixture` against it; flattened
-    /// op-templates fall through to the activity-wide `program`.
+    /// the scope tree. An op named here is bound against its own
+    /// program ([`Self::bind_op`]); any other op reads the phase's.
     op_template_programs: std::collections::HashMap<String, Arc<PolydatProgram>>,
-    /// What each canonical kernel this builder hands out stands for,
-    /// keyed by its `program_id`: a dispenser's canonical may be on any
-    /// engine, and each fiber finds here the interpreter program that
-    /// resolves its indices and the module it instantiates the per-op
-    /// kernel from.
-    canonicals: Canonicals,
+    /// What a fiber's kernel is bound from for each op-template program
+    /// of this phase, by the program's identity: the op-template module
+    /// when the phase has one for it, the interpreter program otherwise.
+    /// Read by [`Self::bind_op`] and nowhere else.
+    sources: std::collections::HashMap<polydat::kernel::ProgramId, FiberSource>,
 }
-
-/// What a canonical kernel's program is to a fiber: the interpreter
-/// program that resolves its indices (the analysis program; a native
-/// image of it shares its indices, `fiber_engine::agrees`), and the
-/// op-template module a per-op kernel is instantiated from on the fiber
-/// engine, when it has one, or else the image a per-op kernel is bound
-/// from — the scope's own engine program, the interpreter program when
-/// nothing better stands in for it.
-#[derive(Clone)]
-struct CanonicalSource {
-    program: Arc<PolydatProgram>,
-    image: Arc<dyn KernelProgram>,
-    module: Option<Arc<OpTemplateModule>>,
-}
-
-impl CanonicalSource {
-    /// A program with no other image: per-op kernels bind it on the
-    /// interpreter.
-    fn interpreted(program: Arc<PolydatProgram>) -> Self {
-        Self {
-            image: program.clone(),
-            program,
-            module: None,
-        }
-    }
-}
-
-/// Canonical sources by the `program_id` of every kernel that stands for
-/// them.
-type Canonicals = Arc<std::collections::HashMap<polydat::kernel::ProgramId, CanonicalSource>>;
 
 /// The identity an interpreter program's kernels report.
 fn program_id_of(program: &Arc<PolydatProgram>) -> polydat::kernel::ProgramId {
@@ -137,21 +105,11 @@ impl OpBuilder {
                     .unwrap_or(true)
             })
             .collect();
-        // The source kernel is the canonical of every flattened op.
-        let canonicals = std::iter::once((
-            kernel.program_id(),
-            CanonicalSource {
-                program: kernel.program().clone(),
-                image: kernel.image().clone(),
-                module: None,
-            },
-        ))
-        .collect();
         Self {
             scope_values,
             source_kernel: kernel,
             op_template_programs: std::collections::HashMap::new(),
-            canonicals: Arc::new(canonicals),
+            sources: std::collections::HashMap::new(),
         }
     }
 
@@ -164,11 +122,10 @@ impl OpBuilder {
         mut self,
         programs: std::collections::HashMap<String, Arc<PolydatProgram>>,
     ) -> Self {
-        let canonicals = Arc::make_mut(&mut self.canonicals);
         for program in programs.values() {
-            canonicals
+            self.sources
                 .entry(program_id_of(program))
-                .or_insert_with(|| CanonicalSource::interpreted(program.clone()));
+                .or_insert_with(|| FiberSource::interpreted(program.clone()));
         }
         self.op_template_programs = programs;
         self
@@ -182,30 +139,31 @@ impl OpBuilder {
         mut self,
         modules: impl IntoIterator<Item = (String, Arc<OpTemplateModule>)>,
     ) -> Self {
-        let canonicals = Arc::make_mut(&mut self.canonicals);
         for (name, module) in modules {
             let Some(image) =
                 crate::fiber_engine::module_image(&module, &format!("op template '{name}'"))
             else {
                 continue;
             };
-            let source = CanonicalSource {
-                program: module.program().clone(),
-                image: image.clone(),
-                module: Some(module.clone()),
-            };
-            // Both the interpreter program and its native image stand
-            // for the module: a canonical kernel reports either.
-            canonicals.insert(program_id_of(module.program()), source.clone());
-            canonicals.insert(image.program_id(), source);
+            // The module stands in for its interpreter program, whose
+            // identity an op's program is found by.
+            self.sources.insert(
+                program_id_of(module.program()),
+                FiberSource {
+                    program: module.program().clone(),
+                    image,
+                    module: Some(module.clone()),
+                },
+            );
         }
         self
     }
 
-    /// Look up the kernel program for op `name`. Returns the
-    /// per-op-template program if Phase 9 produced one for this
-    /// op (i.e. `materialised` and bindings non-empty); otherwise
-    /// returns the activity-wide program (the flatten path).
+    /// The program op `name` is bound against: its own op-template
+    /// program when the phase has one for it, the phase's program
+    /// otherwise. [`Self::bind_op`] binds this program; this accessor is
+    /// for the pre-flight validation of bind points, which runs before
+    /// any op is bound and makes no kernel (SRD-68 I-6).
     pub fn program_for_op(&self, name: &str) -> Arc<PolydatProgram> {
         self.op_template_programs
             .get(name)
@@ -220,40 +178,51 @@ impl OpBuilder {
         self.source_kernel.program().clone()
     }
 
-    /// The activity-wide source kernel — the Polydat context every
-    /// op-template subscope is built upon. Adapters' `map_op`
-    /// implementations receive a kernel of this scope (see
-    /// [`Self::canonical_kernel_for_op`]) as the `parent` argument, to
-    /// bind their own canonical op-template kernel under (SRD-68
-    /// invariant I-3) or to retain when their op has no matter to add.
+    /// The activity-wide source kernel: the Polydat context every op of
+    /// the phase is bound under.
     pub fn source_kernel(&self) -> &Arc<ScopeKernel> {
         &self.source_kernel
     }
 
-    /// Build the canonical op-template kernel for `op_name` —
-    /// the Polydat context the dispenser owns and that per-fiber
-    /// instances are materialised from (SRD-68 invariants I-3,
-    /// I-4). Built once at dispenser construction time.
+    /// Bind op `op_name`: make the kernel its adapter maps it against,
+    /// with the program that resolves its names and what each fiber's
+    /// kernel for it is bound from (SRD-121). Called once per op, before
+    /// the adapter's `map_op`; the returned binding stays with the op
+    /// for the activity's life.
     ///
-    /// When `op_name` has a registered op-template program (phase
-    /// `bindings:`, op-level `bindings:`, `result:` block — the
-    /// matter assembled by the synthesis pipeline before the
-    /// activity runs), the canonical is that program bound under
-    /// `source_kernel`: instantiated from its module on the fiber
-    /// engine when it has one, on the interpreter otherwise.
-    /// Otherwise the canonical is a fork of the source kernel (its
-    /// program, state and cells), which covers the flattened-op-template
-    /// path (no per-op matter). Either way the adapter holds a kernel of any
-    /// engine, whose `program_id` this builder recognizes.
-    pub fn canonical_kernel_for_op(&self, op_name: &str) -> Arc<dyn Kernel> {
+    /// An op with a registered op-template program (phase `bindings:`,
+    /// op-level `bindings:`, a `result:` block; the matter the synthesis
+    /// pipeline assembled before the activity runs) is bound against
+    /// that program under the source kernel: instantiated from its
+    /// module on the fiber engine when it has one, on the interpreter
+    /// otherwise. Its scope is [`OpScope::Own`].
+    ///
+    /// An op with none adds nothing of its own. It is bound against a
+    /// fork of the source kernel (its program, state and cells) and its
+    /// scope is [`OpScope::Phase`].
+    ///
+    /// # Panics
+    /// When the op's kernel cannot be instantiated or bound under the
+    /// source kernel, which is a defect in the op-template program the
+    /// pipeline produced.
+    pub fn bind_op(&self, op_name: &str) -> OpBinding {
         let Some(program) = self.op_template_programs.get(op_name) else {
-            return Arc::from(self.source_kernel.fork().into_kernel());
+            return OpBinding::new(
+                Arc::from(self.source_kernel.fork().into_kernel()),
+                FiberSource {
+                    program: self.source_kernel.program().clone(),
+                    image: self.source_kernel.image().clone(),
+                    module: None,
+                },
+                OpScope::Phase,
+            );
         };
-        let module = self
-            .canonicals
+        let source = self
+            .sources
             .get(&program_id_of(program))
-            .and_then(|source| source.module.clone());
-        match module {
+            .cloned()
+            .unwrap_or_else(|| FiberSource::interpreted(program.clone()));
+        let kernel: Arc<dyn Kernel> = match &source.module {
             Some(module) => Arc::from(
                 module
                     .instantiate_under(
@@ -273,7 +242,8 @@ impl OpBuilder {
                 )
                 .unwrap_or_else(|e| panic!("op '{op_name}': canonical kernel failed to bind: {e}")),
             ),
-        }
+        };
+        OpBinding::new(kernel, source, OpScope::Own)
     }
 
     /// Create a per-fiber builder. No locks, no sharing — the fiber
@@ -295,13 +265,10 @@ impl OpBuilder {
         // main kernel's consts initialize from them (a const is fixed at
         // init). The indices cached here feed the per-cycle
         // `reset_captures` re-application.
-        let mut fb = FiberBuilder::with_scope(&self.source_kernel, None, self.scope_values.clone());
-        fb.canonicals = self.canonicals.clone();
-        // SRD-68: per-fiber op-template kernels are populated by
-        // `attach_dispenser_kernels`, which runs right after this
-        // function returns (see executor cycle dispatch), each from
-        // the firing dispenser's `OpDispenser::canonical_kernel()`.
-        fb
+        // The fiber's kernels for the activity's ops are bound by
+        // `FiberBuilder::attach`, which runs right after this function
+        // returns, each from its op's binding.
+        FiberBuilder::with_scope(&self.source_kernel, None, self.scope_values.clone())
     }
 }
 
@@ -366,46 +333,40 @@ pub struct FiberBuilder {
     /// [`FiberBuilder::new`]; populated by
     /// [`OpBuilder::create_fiber_builder`].
     scope_values: Vec<(String, Value)>,
-    /// SRD-68 invariant I-4 — per-fiber kernel instances, indexed
-    /// parallel to the activity's dispenser registry. Each entry
-    /// is the corresponding dispenser's canonical program bound under
-    /// [`Self::main_kernel`]; `None` for dispensers that don't expose
-    /// a canonical kernel (adapters with no Polydat needs, or wrappers
-    /// that delegate). Populated by
-    /// [`Self::attach_dispenser_kernels`] right after fiber spawn,
-    /// before any cycles run; read at cycle dispatch to populate
-    /// `ExecCtx::wires` for the firing dispenser.
-    per_op_kernels: Vec<Option<Box<dyn Kernel>>>,
-    /// The interpreter program each per-op kernel runs or was imaged
-    /// from, parallel to [`Self::per_op_kernels`].
-    per_op_programs: Vec<Option<Arc<PolydatProgram>>>,
-    /// Per-op-kernel side-effecting output indices (parallels
-    /// [`Self::per_op_kernels`]). The subset of each op-template
-    /// kernel's outputs whose cone contains a `Purity::SideChannel`
-    /// node — the only outputs the per-cycle "fire side effects" pass
-    /// pulls. Computed once at [`Self::attach_dispenser_kernels`] so
-    /// volatile metric-reader outputs (the objective bindings) are NOT
-    /// re-evaluated every cycle just to fire a non-existent effect.
-    per_op_side_effecting: Vec<Vec<usize>>,
+    /// SRD-68 invariant I-4: this fiber's kernel for each op of the
+    /// activity, in the activity's op order. Bound by [`Self::attach`]
+    /// right after fiber spawn, before any cycle runs. Every op has one
+    /// (SRD-121 B3).
+    per_op: Vec<FiberOp>,
     /// Pre-resolved input indices for each entry in
     /// [`Self::scope_values`] against [`Self::main_kernel`].
     /// `None` slots are scope values the main program doesn't
     /// declare, or declares as a coordinate (silently skipped at
     /// write time — matches the historical name-based-skip semantics).
     scope_value_main_idx: Vec<Option<usize>>,
-    /// Per-op-kernel mirror of [`Self::scope_value_main_idx`].
-    /// Outer Vec parallels [`Self::per_op_kernels`]; inner Vec
-    /// parallels [`Self::scope_values`]. `None` outer slots
-    /// match per_op_kernels' `None` entries.
-    scope_value_per_op_idx: Vec<Option<Vec<Option<usize>>>>,
-    /// Whether some per-op kernel runs a program other than the main
-    /// kernel's, and so reads the main kernel's outputs through its
-    /// broadcast cells (see [`Self::set_source_item`]).
+    /// Whether some op is bound against a program of its own, and so
+    /// reads the main kernel's outputs through its broadcast cells (see
+    /// [`Self::set_source_item`]).
     needs_broadcast: bool,
-    /// What each dispenser's canonical kernel stands for — its
-    /// interpreter program and op-template module — by the kernel's
-    /// `program_id` (see [`OpBuilder::canonical_kernel_for_op`]).
-    canonicals: Canonicals,
+}
+
+/// One fiber's kernel for one op, with what was resolved against its
+/// program when it was bound.
+struct FiberOp {
+    /// The kernel, bound under the fiber's main kernel, on any engine.
+    kernel: Box<dyn Kernel>,
+    /// The interpreter program the kernel runs or was imaged from,
+    /// which shares its input and output indices.
+    program: Arc<PolydatProgram>,
+    /// The outputs whose cone contains a `Purity::SideChannel` node:
+    /// the only ones the per-cycle "fire side effects" pass pulls, so a
+    /// volatile metric reader is not re-evaluated every cycle to fire
+    /// an effect it does not have.
+    side_effecting: Vec<usize>,
+    /// The input index of each of the fiber's scope values on this
+    /// program, parallel to [`FiberBuilder::scope_values`]. `None` for
+    /// a value the program has no input for, or takes as a coordinate.
+    scope_value_idx: Vec<Option<usize>>,
 }
 
 /// Validate that all bind points in op templates can be resolved.
@@ -525,117 +486,46 @@ impl FiberBuilder {
             .iter()
             .map(|(name, _)| scope_value_index(&main_program, name))
             .collect();
-        // Standing alone, the fiber knows one canonical: its parent's own
-        // program, the flattened op's. `OpBuilder::create_fiber_builder`
-        // replaces this with the activity's full set.
-        let canonicals = std::iter::once((
-            parent.program_id(),
-            CanonicalSource {
-                program: main_program.clone(),
-                image: parent.image().clone(),
-                module: None,
-            },
-        ))
-        .collect();
         Self {
             main_kernel,
             main_program,
             scope_values,
-            per_op_kernels: Vec::new(),
-            per_op_programs: Vec::new(),
-            per_op_side_effecting: Vec::new(),
+            per_op: Vec::new(),
             scope_value_main_idx,
-            scope_value_per_op_idx: Vec::new(),
             needs_broadcast: false,
-            canonicals: Arc::new(canonicals),
         }
     }
 
-    /// SRD-68 Push 3 — populate this fiber's per-op kernel slots
-    /// from the activity's dispenser registry. Walks each
-    /// dispenser, calls `dispenser.canonical_kernel()` to get the
-    /// dispenser-owned canonical kernel (when present), and binds a
-    /// per-fiber kernel of its program under this fiber's main kernel.
-    /// Slot positions match the dispenser registry's order so
-    /// cycle-time dispatch can index by `template_idx`. Dispensers
-    /// that return `None` (no GK needs) get a `None` slot —
-    /// `ExecCtx::wires` falls back to the `NullWireSource` baseline
-    /// for those cycles.
+    /// Bind this fiber's kernel for each of the activity's `ops`, from
+    /// the op's own binding (SRD-68 I-4, SRD-121). Positions match
+    /// `ops`, so cycle-time dispatch indexes by `template_idx`.
     ///
-    /// A per-op kernel is instantiated from its op-template module on
-    /// the fiber engine when the fiber has one for the canonical's
-    /// program, carrying the module's `result:` write-throughs; any
-    /// other canonical program runs on the interpreter.
+    /// Each kernel descends from this fiber's main kernel, not from the
+    /// op's shared canonical kernel, so there is one per-fiber chain
+    /// (`main_kernel` → per-op kernel): computed outputs on the main
+    /// kernel reach the op's through the scope chain, and per-fiber
+    /// state (cycle, scope values) propagates without an external
+    /// refresh (SRD-13f Stage 1).
     ///
-    /// Called once per fiber, right after spawn, before any cycles
-    /// run. Idempotent: re-attaching with the same registry is
-    /// a no-op since canonical kernels are stable across phase
-    /// activation.
-    pub fn attach_dispenser_kernels(
-        &mut self,
-        dispensers: &[std::sync::Arc<dyn crate::adapter::OpDispenser>],
-    ) {
+    /// A kernel is instantiated from its op-template module on the
+    /// fiber engine when the binding has one, carrying the module's
+    /// `result:` write-throughs; otherwise it is bound from the
+    /// binding's image.
+    ///
+    /// Called once per fiber, right after spawn, before any cycle runs.
+    ///
+    /// # Panics
+    /// When an op's kernel cannot be instantiated or bound under the
+    /// fiber's main kernel.
+    pub fn attach(&mut self, ops: &[BoundOp]) {
         let scope_values = self.scope_values.clone();
-        // SRD-13f Stage 1: per-op kernels descend from
-        // `fiber.main_kernel` (this fiber's per-fiber scope kernel for
-        // the current phase), NOT from the dispenser's shared
-        // `canonical_kernel`. The dispenser's canonical_kernel becomes
-        // a *program source*, so there is one consistent per-fiber
-        // chain:
-        //     fiber.main_kernel → per_op_kernel
-        // Computed outputs on main_kernel are reachable from
-        // per_op_kernel via the standard scope-chain mechanism;
-        // per-fiber state (cycle, scope values) propagates
-        // correctly without external refresh.
-        // A canonical kernel may be on any engine: what it stands for —
-        // the interpreter program resolving its indices, and the module
-        // a per-op kernel is instantiated from — is looked up by its
-        // program's identity. A canonical this activity's builder did
-        // not hand out — an adapter's own kernel — stands for its
-        // interpreter program when it has one; a compiled one stands for
-        // nothing it can bind, and its dispenser runs against the fiber's
-        // main kernel.
-        let sources: Vec<Option<CanonicalSource>> = dispensers
-            .iter()
-            .map(|d| {
-                let kernel = d.canonical_kernel()?;
-                if let Some(source) = self.canonicals.get(&kernel.program_id()) {
-                    return Some(source.clone());
-                }
-                let program = kernel.fork().into_program().as_interpreter();
-                if program.is_none() {
-                    crate::diag!(
-                        crate::observer::LogLevel::Warn,
-                        "a dispenser's canonical kernel ({}) was not built by this \
-                         activity; its op reads the fiber's main kernel",
-                        kernel.engine()
-                    );
-                }
-                program.map(CanonicalSource::interpreted)
-            })
-            .collect();
-        let dispenser_programs: Vec<Option<Arc<PolydatProgram>>> = sources
-            .iter()
-            .map(|s| s.as_ref().map(|s| s.program.clone()))
-            .collect();
-        let mut per_op_kernels: Vec<Option<Box<dyn Kernel>>> =
-            Vec::with_capacity(dispenser_programs.len());
-        let mut per_op_idx: Vec<Option<Vec<Option<usize>>>> =
-            Vec::with_capacity(dispenser_programs.len());
-        let mut per_op_side_effecting: Vec<Vec<usize>> =
-            Vec::with_capacity(dispenser_programs.len());
-        for maybe_source in &sources {
-            let Some(CanonicalSource {
+        let mut per_op: Vec<FiberOp> = Vec::with_capacity(ops.len());
+        for op in ops {
+            let FiberSource {
                 program,
                 image,
                 module,
-            }) = maybe_source
-            else {
-                per_op_kernels.push(None);
-                per_op_idx.push(None);
-                per_op_side_effecting.push(Vec::new());
-                continue;
-            };
+            } = op.binding().source();
             // Scope values are bound with the kernel, before its consts
             // initialize; the indices are cached for `reset_captures`.
             let bindings = scope_bindings(program, &scope_values);
@@ -687,54 +577,35 @@ impl FiberBuilder {
                 .iter()
                 .filter_map(|name| program.output_index(name))
                 .collect();
-            per_op_kernels.push(Some(op_kernel));
-            per_op_idx.push(Some(idx_vec));
-            per_op_side_effecting.push(side_effecting);
+            per_op.push(FiberOp {
+                kernel: op_kernel,
+                program: program.clone(),
+                side_effecting,
+                scope_value_idx: idx_vec,
+            });
         }
         // SRD-13f Push D: the main kernel publishes its outputs through
-        // broadcast cells only when a per-op kernel has a *different*
-        // program from it. When the per-op kernel reuses the main
-        // program (the flattened-op-template path — no per-op matter),
-        // evaluating outputs on main is both redundant (the descendant
-        // evaluates the same wires locally) and harmful (side-effecting
-        // nodes like `testkit_throw_at` fire outside the per-op cascade
-        // surface, losing the panic-to-error pipeline). A per-op kernel
-        // with its own program carries `extern <name>` slots for
-        // cross-scope wires it doesn't replicate locally; those slots
-        // need main to compute and broadcast the values through the
-        // cell.
-        self.needs_broadcast = dispenser_programs
-            .iter()
-            .flatten()
-            .any(|p| !Arc::ptr_eq(p, &self.main_program));
-        self.per_op_kernels = per_op_kernels;
-        self.per_op_programs = dispenser_programs;
-        self.per_op_side_effecting = per_op_side_effecting;
-        self.scope_value_per_op_idx = per_op_idx;
+        // broadcast cells only when some op is bound against a program
+        // of its own. An op that reads the phase's program evaluates the
+        // same wires locally, so evaluating them on main as well is
+        // redundant and harmful (side-effecting nodes like
+        // `testkit_throw_at` would fire outside the per-op cascade
+        // surface, losing the panic-to-error pipeline). An op with its
+        // own program carries `extern <name>` slots for cross-scope
+        // wires it does not replicate; those need main to compute and
+        // broadcast the values through the cell.
+        self.needs_broadcast = ops.iter().any(|op| op.binding().scope() == OpScope::Own);
+        self.per_op = per_op;
     }
 
-    /// The cycle-time wire surface for the firing dispenser at
-    /// `template_idx`: its per-fiber kernel, or this fiber's main
-    /// kernel when the dispenser exposes no canonical kernel (the
-    /// flattened path).
+    /// The cycle-time wire surface for the op at `template_idx`: this
+    /// fiber's kernel for it.
+    ///
+    /// # Panics
+    /// When `template_idx` is not an op [`Self::attach`] was given.
     pub fn cycle_wires(&mut self, template_idx: usize) -> crate::wires::CycleWires<'_> {
-        let program = self
-            .per_op_programs
-            .get(template_idx)
-            .and_then(|p| p.clone());
-        match (
-            self.per_op_kernels
-                .get_mut(template_idx)
-                .and_then(|s| s.as_mut()),
-            program,
-        ) {
-            (Some(kernel), Some(program)) => {
-                crate::wires::CycleWires::over(kernel.as_mut(), program)
-            }
-            _ => {
-                crate::wires::CycleWires::over(self.main_kernel.as_mut(), self.main_program.clone())
-            }
-        }
+        let op = &mut self.per_op[template_idx];
+        crate::wires::CycleWires::over(op.kernel.as_mut(), op.program.clone())
     }
 
     /// The cycle-time wire surface over this fiber's main kernel.
@@ -742,14 +613,12 @@ impl FiberBuilder {
         crate::wires::CycleWires::over(self.main_kernel.as_mut(), self.main_program.clone())
     }
 
-    /// Get the per-fiber kernel for the firing dispenser at
-    /// `template_idx`. Returns `None` when the dispenser exposes
-    /// no canonical kernel (adapters with no Polydat needs); callers
-    /// fall back to the `NullWireSource` baseline.
-    pub fn per_op_kernel(&self, template_idx: usize) -> Option<&dyn Kernel> {
-        self.per_op_kernels
-            .get(template_idx)
-            .and_then(|s| s.as_deref())
+    /// This fiber's kernel for the op at `template_idx`.
+    ///
+    /// # Panics
+    /// When `template_idx` is not an op [`Self::attach`] was given.
+    pub fn per_op_kernel(&self, template_idx: usize) -> &dyn Kernel {
+        self.per_op[template_idx].kernel.as_ref()
     }
 
     /// This fiber's main kernel.
@@ -783,10 +652,10 @@ impl FiberBuilder {
         if main_n > 0 {
             self.main_kernel.set_inputs(&coords[..main_n]);
         }
-        for kernel in self.per_op_kernels.iter_mut().flatten() {
-            let n = coords.len().min(kernel.coord_count());
+        for op in &mut self.per_op {
+            let n = coords.len().min(op.kernel.coord_count());
             if n > 0 {
-                kernel.set_inputs(&coords[..n]);
+                op.kernel.set_inputs(&coords[..n]);
             }
         }
     }
@@ -825,20 +694,13 @@ impl FiberBuilder {
         // writes through a `SharedCell` bump the cell's revision and
         // set its intent bit, and the evaluator re-checks both before
         // serving a memoized result. No host-side refresh call needed.
-        for (kernel, program) in self
-            .per_op_kernels
-            .iter_mut()
-            .zip(self.per_op_programs.iter())
-        {
-            let (Some(kernel), Some(program)) = (kernel, program) else {
-                continue;
-            };
-            if kernel.coord_count() > 0 {
-                kernel.set_inputs(&[item.ordinal]);
+        for op in &mut self.per_op {
+            if op.kernel.coord_count() > 0 {
+                op.kernel.set_inputs(&[item.ordinal]);
             }
             for (name, value) in &item.fields {
-                if let Some(idx) = program.find_input(name) {
-                    crate::wires::write_input(kernel.as_mut(), idx, name, value.clone())
+                if let Some(idx) = op.program.find_input(name) {
+                    crate::wires::write_input(op.kernel.as_mut(), idx, name, value.clone())
                         .unwrap_or_else(|e| {
                             panic!("source item field '{name}' failed typed write: {e}")
                         });
@@ -868,20 +730,12 @@ impl FiberBuilder {
                     .unwrap_or_else(|e| panic!("scope value '{name}' failed typed write: {e}"));
             }
         }
-        for (slot, idx_slot) in self
-            .per_op_kernels
-            .iter_mut()
-            .zip(self.scope_value_per_op_idx.iter())
-        {
-            if let (Some(kernel), Some(idx_vec)) = (slot, idx_slot) {
-                kernel.reset_inputs();
-                for ((name, value), idx_opt) in self.scope_values.iter().zip(idx_vec.iter()) {
-                    if let Some(idx) = idx_opt {
-                        crate::wires::write_input(kernel.as_mut(), *idx, name, value.clone())
-                            .unwrap_or_else(|e| {
-                                panic!("scope value '{name}' failed typed write: {e}")
-                            });
-                    }
+        for op in &mut self.per_op {
+            op.kernel.reset_inputs();
+            for ((name, value), idx_opt) in self.scope_values.iter().zip(&op.scope_value_idx) {
+                if let Some(idx) = idx_opt {
+                    crate::wires::write_input(op.kernel.as_mut(), *idx, name, value.clone())
+                        .unwrap_or_else(|e| panic!("scope value '{name}' failed typed write: {e}"));
                 }
             }
         }
@@ -891,8 +745,8 @@ impl FiberBuilder {
     /// runs again when next pulled. Provides "clean slate" semantics.
     pub fn invalidate_all(&mut self) {
         self.main_kernel.invalidate_all();
-        for kernel in self.per_op_kernels.iter_mut().flatten() {
-            kernel.invalidate_all();
+        for op in &mut self.per_op {
+            op.kernel.invalidate_all();
         }
     }
 
@@ -916,26 +770,19 @@ impl FiberBuilder {
     /// before [`Self::commit_op_template_write_throughs_for_idx`]
     /// fans the computed values up through parent `shared` cells.
     ///
-    /// No-op returning `false` when (a) the op didn't materialise a
-    /// kernel (flattened op-template), or (b) the kernel doesn't
-    /// declare an input slot for `name` (the closure-binding economy
-    /// dropped it because the source doesn't reference it), or (c)
-    /// the value could not be converted to the slot's type.
+    /// No-op returning `false` when (a) the op's program declares no
+    /// input slot for `name` (the closure-binding economy dropped it
+    /// because the source doesn't reference it), or (b) the value could
+    /// not be converted to the slot's type.
     pub fn write_op_template_input_for_idx(
         &mut self,
         template_idx: usize,
         name: &str,
         value: Value,
     ) -> bool {
-        let (Some(Some(kernel)), Some(Some(program))) = (
-            self.per_op_kernels.get_mut(template_idx),
-            self.per_op_programs.get(template_idx),
-        ) else {
-            if nmbrs_dirty_debug_enabled() && name == "body" {
-                eprintln!("DIRTY: write body template={template_idx} NO_KERNEL");
-            }
-            return false;
-        };
+        let FiberOp {
+            kernel, program, ..
+        } = &mut self.per_op[template_idx];
         let Some(idx) = program.find_input(name) else {
             if nmbrs_dirty_debug_enabled() && name == "body" {
                 let inputs = program.input_names();
@@ -975,32 +822,13 @@ impl FiberBuilder {
         &mut self,
         template_idx: usize,
     ) -> Result<(), String> {
-        let debug = polydat::library::debug_nodes_enabled();
-        let Some(kernel) = self
-            .per_op_kernels
-            .get_mut(template_idx)
-            .and_then(|s| s.as_mut())
-        else {
-            if debug {
-                crate::observer::log(
-                    crate::observer::LogLevel::Debug,
-                    &format!(
-                        "commit_op_template_write_throughs_for_idx: template_idx {template_idx} \
-                         has no per-fiber kernel slot"
-                    ),
-                );
-            }
-            return Ok(());
-        };
-        if debug {
+        if polydat::library::debug_nodes_enabled() {
             crate::observer::log(
                 crate::observer::LogLevel::Debug,
-                &format!(
-                    "commit_op_template_write_throughs_for_idx: idx {template_idx} kernel found"
-                ),
+                &format!("commit_op_template_write_throughs_for_idx: idx {template_idx}"),
             );
         }
-        kernel.commit_write_throughs()
+        self.per_op[template_idx].kernel.commit_write_throughs()
     }
 
     /// Per-cycle: pull the op-template kernel's **side-effecting**
@@ -1021,14 +849,9 @@ impl FiberBuilder {
     /// cycle*. Such values are evaluated only when actually consumed.
     /// No-op when the kernel has no side-effecting outputs.
     pub fn pull_all_op_template_outputs_for_idx(&mut self, template_idx: usize) {
-        let (Some(indices), Some(Some(kernel))) = (
-            self.per_op_side_effecting.get(template_idx),
-            self.per_op_kernels.get_mut(template_idx),
-        ) else {
-            return;
-        };
-        for &idx in indices {
-            let _ = kernel.pull_at(idx);
+        let op = &mut self.per_op[template_idx];
+        for &idx in &op.side_effecting {
+            let _ = op.kernel.pull_at(idx);
         }
     }
 
@@ -1051,38 +874,21 @@ impl FiberBuilder {
         plan.resolve(self.main_kernel.as_mut())
     }
 
-    /// SRD-68 Push 5d resolve path — picks the right kernel for the
-    /// dispenser at `template_idx` and resolves the plan against it.
-    /// When a per-fiber op-template kernel was instanced for that
-    /// position (every adapter exposes `canonical_kernel()` so this is
-    /// the typical case), it is used; otherwise the plan resolves
-    /// against the fiber's main kernel (the flattened op-template path).
-    /// Either way the plan is checked against the interpreter program
-    /// the kernel was imaged from, whose indices it holds.
-    pub fn resolve_pulls_for_idx(
+    /// Resolve `op`'s pull plan against this fiber's kernel for it, the
+    /// op at `template_idx` of the ops [`Self::attach`] was given.
+    ///
+    /// The plan's indices are the binding's program's, and the kernel
+    /// was bound from that same binding, so nothing is compared here
+    /// (SRD-121 B4).
+    ///
+    /// # Panics
+    /// When `template_idx` is not an op [`Self::attach`] was given.
+    pub fn resolve_op_pulls(
         &mut self,
         template_idx: usize,
-        plan: &crate::fixture::PullPlan,
+        op: &BoundOp,
     ) -> crate::fixture::ResolvedPulls {
-        let program = self
-            .per_op_programs
-            .get(template_idx)
-            .and_then(|p| p.clone());
-        match (
-            self.per_op_kernels
-                .get_mut(template_idx)
-                .and_then(|s| s.as_mut()),
-            program,
-        ) {
-            (Some(kernel), Some(program)) => {
-                plan.check_program_match(&program, template_idx);
-                plan.resolve(kernel.as_mut())
-            }
-            _ => {
-                plan.check_program_match(&self.main_program, template_idx);
-                plan.resolve(self.main_kernel.as_mut())
-            }
-        }
+        op.plan().resolve(self.per_op[template_idx].kernel.as_mut())
     }
 }
 
@@ -1110,74 +916,52 @@ mod tests {
         asm.compile().unwrap().into()
     }
 
-    /// SRD-13f Stage 1 gate — verify that the per-fiber
-    /// kernel chain is a single linear descent. The
-    /// op-template (per-op) kernel must be built as a
-    /// subscope of the fiber's main kernel, NOT of a
-    /// separate shared canonical. Inner reads of cross-scope
-    /// wires depend on this being a per-fiber-consistent
-    /// chain so cell-attached values reach inner via outer's
-    /// per-fiber pull writes.
+    /// A dispenser that does nothing: the fiber tests bind ops, they do
+    /// not run them.
+    struct Idle;
+    impl crate::adapter::OpDispenser for Idle {
+        fn execute<'a>(
+            &'a self,
+            _cycle: u64,
+            _ctx: &'a crate::fixture::ExecCtx<'a>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<crate::adapter::OpResult, crate::adapter::ExecutionError>,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            Box::pin(async move { Ok(crate::adapter::OpResult::default()) })
+        }
+    }
+
+    /// `binding` as an op with no wrappers.
+    fn bound(binding: OpBinding) -> BoundOp {
+        let plan = crate::fixture::ScopeFixture::new(binding.program().clone()).seal();
+        BoundOp::new(Arc::new(Idle), binding, plan)
+    }
+
+    /// SRD-13f Stage 1 gate: the per-fiber kernel chain is a single
+    /// linear descent. A fiber's kernel for an op is bound under that
+    /// fiber's main kernel; it is not the op's shared canonical kernel,
+    /// and no two fibers share one. Inner reads of cross-scope wires
+    /// depend on the chain being per-fiber so cell-attached values reach
+    /// inner through outer's per-fiber pull writes.
     #[test]
     fn per_fiber_chain_is_linear_and_unshared() {
-        use crate::adapter::OpDispenser;
-        // The structural property under test: when a fiber
-        // attaches per-op kernels from a dispenser-shaped
-        // canonical, each per-op kernel must be a NEW
-        // per-fiber instance (subscope of the fiber's main
-        // kernel), not the shared canonical kernel itself.
-        //
-        // Two fibers attaching against the same canonical
-        // must produce different per-op kernel instances.
-        let workload_kernel = make_kernel();
-        let builder = OpBuilder::new(workload_kernel);
-
-        // Stand up a shared canonical via the public API.
-        let workload_src = "input cycle: u64\nfolded := 42\n";
-        let canonical_program = polydat::dsl::compile::compile_polydat_interpreter(workload_src)
-            .expect("compile probe canonical")
-            .program()
-            .clone();
-        let canonical_kernel: std::sync::Arc<dyn polydat::Kernel> =
-            builder.canonical_kernel_for_op("nonexistent");
-        // For this probe we only need the canonical to expose
-        // a program; reuse builder's source_kernel program.
-        let _ = canonical_program;
-
-        struct ProbeDispenser(std::sync::Arc<dyn polydat::Kernel>);
-        impl OpDispenser for ProbeDispenser {
-            fn canonical_kernel(&self) -> Option<&std::sync::Arc<dyn polydat::Kernel>> {
-                Some(&self.0)
-            }
-            fn execute<'a>(
-                &'a self,
-                _cycle: u64,
-                _ctx: &'a crate::fixture::ExecCtx<'a>,
-            ) -> std::pin::Pin<
-                Box<
-                    dyn std::future::Future<
-                            Output = Result<
-                                crate::adapter::OpResult,
-                                crate::adapter::ExecutionError,
-                            >,
-                        > + Send
-                        + 'a,
-                >,
-            > {
-                Box::pin(async move { Ok(crate::adapter::OpResult::default()) })
-            }
-        }
-        let dispensers: Vec<std::sync::Arc<dyn OpDispenser>> = vec![std::sync::Arc::new(
-            ProbeDispenser(canonical_kernel.clone()),
-        )];
+        let builder = OpBuilder::new(make_kernel());
+        let ops = vec![bound(builder.bind_op("an_op_with_no_matter"))];
+        assert_eq!(ops[0].binding().scope(), OpScope::Phase);
+        let canonical_kernel = ops[0].binding().kernel().clone();
 
         let mut fiber_a = builder.create_fiber_builder();
-        fiber_a.attach_dispenser_kernels(&dispensers);
+        fiber_a.attach(&ops);
         let mut fiber_b = builder.create_fiber_builder();
-        fiber_b.attach_dispenser_kernels(&dispensers);
+        fiber_b.attach(&ops);
 
-        let per_op_a = fiber_a.per_op_kernel(0).expect("per-op A attached");
-        let per_op_b = fiber_b.per_op_kernel(0).expect("per-op B attached");
+        let per_op_a = fiber_a.per_op_kernel(0);
+        let per_op_b = fiber_b.per_op_kernel(0);
 
         // SRD-13f invariant: each fiber's per-op kernel is a
         // distinct per-fiber instance, neither of them
@@ -1301,7 +1085,6 @@ mod tests {
     /// interpreter — and every value they compute is the interpreter's.
     #[test]
     fn fiber_kernels_run_on_the_fiber_engine_with_interpreter_values() {
-        use crate::adapter::OpDispenser;
         use crate::wires::WireSource as _;
         use polydat::kernel::subcontext::{BodyFragment, SubcontextBuilder};
 
@@ -1321,43 +1104,20 @@ scaled := h * 3 + 1
             .into(),
         ));
         let module = Arc::new(op.finalize().expect("op-template module"));
-        let canonical: Arc<dyn polydat::Kernel> = Arc::from(
-            polydat::kernel::bind_under(phase.kernel(), module.program().clone(), &[])
-                .expect("canonical per-op kernel"),
-        );
+        let programs =
+            || std::collections::HashMap::from([("op".to_string(), module.program().clone())]);
 
-        struct Probe(Arc<dyn polydat::Kernel>);
-        impl OpDispenser for Probe {
-            fn canonical_kernel(&self) -> Option<&Arc<dyn polydat::Kernel>> {
-                Some(&self.0)
-            }
-            fn execute<'a>(
-                &'a self,
-                _cycle: u64,
-                _ctx: &'a crate::fixture::ExecCtx<'a>,
-            ) -> std::pin::Pin<
-                Box<
-                    dyn std::future::Future<
-                            Output = Result<
-                                crate::adapter::OpResult,
-                                crate::adapter::ExecutionError,
-                            >,
-                        > + Send
-                        + 'a,
-                >,
-            > {
-                Box::pin(async move { Ok(crate::adapter::OpResult::default()) })
-            }
-        }
-        let dispensers: Vec<Arc<dyn OpDispenser>> = vec![Arc::new(Probe(canonical))];
-
-        let native =
-            OpBuilder::new(phase.clone()).with_op_template_modules([("op".to_string(), module)]);
-        let interpreted = OpBuilder::new(reference_phase);
+        let native = OpBuilder::new(phase.clone())
+            .with_op_template_programs(programs())
+            .with_op_template_modules([("op".to_string(), module.clone())]);
+        let interpreted = OpBuilder::new(reference_phase).with_op_template_programs(programs());
+        let native_ops = vec![bound(native.bind_op("op"))];
+        let interpreted_ops = vec![bound(interpreted.bind_op("op"))];
+        assert_eq!(native_ops[0].binding().scope(), OpScope::Own);
         let mut fiber = native.create_fiber_builder();
-        fiber.attach_dispenser_kernels(&dispensers);
+        fiber.attach(&native_ops);
         let mut reference = interpreted.create_fiber_builder();
-        reference.attach_dispenser_kernels(&dispensers);
+        reference.attach(&interpreted_ops);
 
         let on_interpreter = |k: &dyn Kernel| matches!(k.engine(), polydat::Engine::Interpreter(_));
         assert!(
@@ -1370,16 +1130,14 @@ scaled := h * 3 + 1
             "main kernel on {}",
             fiber.main_kernel().engine()
         );
-        let per_op = fiber.per_op_kernel(0).expect("per-op kernel attached");
+        let per_op = fiber.per_op_kernel(0);
         assert!(
             !on_interpreter(per_op),
             "per-op kernel on {}",
             per_op.engine()
         );
         assert!(on_interpreter(reference.main_kernel()));
-        assert!(on_interpreter(
-            reference.per_op_kernel(0).expect("reference per-op")
-        ));
+        assert!(on_interpreter(reference.per_op_kernel(0)));
 
         for cycle in [0, 1, 7, 1_000_003] {
             fiber.set_inputs(&[cycle]);

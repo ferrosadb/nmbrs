@@ -543,7 +543,10 @@ impl DriverAdapter for PlotterAdapter {
     fn map_op<'a>(
         &'a self,
         template: &'a ParsedOp,
-        parent: std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>,
+        // Every field of this adapter's ops is read at cycle time,
+        // through the wires of the kernel the runtime bound the op
+        // against; nothing is read from it here.
+        _parent: std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Box<dyn OpDispenser>, String>> + Send + 'a>,
     > {
@@ -557,7 +560,6 @@ impl DriverAdapter for PlotterAdapter {
                 .collect();
             Ok(Box::new(PlotterDispenser {
                 data: self.data.clone(),
-                canonical_kernel: parent,
                 op_fields,
             }) as Box<dyn OpDispenser>)
         })
@@ -588,8 +590,6 @@ impl DriverAdapter for PlotterAdapter {
 
 struct PlotterDispenser {
     data: Arc<Mutex<PlotData>>,
-    /// SRD-68 invariant I-3: dispenser-owned canonical Polydat Kernel.
-    canonical_kernel: std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>,
     /// Op-field templates snapshotted at `map_op`. Resolved per
     /// cycle via the generic `wires` API; typed `Value`s feed the
     /// numeric plot data store.
@@ -597,10 +597,6 @@ struct PlotterDispenser {
 }
 
 impl OpDispenser for PlotterDispenser {
-    fn canonical_kernel(&self) -> Option<&std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel>> {
-        Some(&self.canonical_kernel)
-    }
-
     fn execute<'a>(
         &'a self,
         _cycle: u64,

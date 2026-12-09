@@ -230,24 +230,3 @@ Found 2026-12-07 while giving `sysmon_interval` units
   documentation; the cost is a user finding that `500ms` or `1.5s`
   works for one param and not for another.
 - **Trigger:** the next param or option that takes a time.
-
-## A `verify:` block is not the equal of `#@` directives
-
-- **What is wrong:** the guide and `verify.rs` call the two rule
-  surfaces equivalent. A case in a `verify:` block has no `again` and
-  no `session`, so a case of several invocations or one that keeps its
-  sessions under its own directory can only be written in comments.
-  A key in such a case that is not a directive (`expects:`, `agian:`)
-  is dropped without a word, where an unknown `#@` directive is
-  refused.
-- **Where:** `case_from_map` in `crates/nmbrs-workload/src/verify.rs`.
-  Found while adding `metric` (SRD-120), whose own options are
-  refused when unknown in both surfaces.
-- **Shape of the fix:** `case_from_map` reads `again` (a list of
-  argument strings) and `session`, and refuses any key that is not in
-  `DIRECTIVE_KEYS`. The name-keyed form is told from a single case by
-  its keys, so the refusal has to come after that distinction is made.
-- **Why it can wait:** every bundled example writes its rules in
-  comments, and the dropped key fails safe only by luck.
-- **Trigger:** the next change to `case_from_map`, or the first
-  workload that writes `again` in a `verify:` block.

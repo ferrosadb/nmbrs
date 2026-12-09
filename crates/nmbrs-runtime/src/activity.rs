@@ -1492,7 +1492,6 @@ impl Activity {
         op_builder: Arc<crate::synthesis::OpBuilder>,
     ) -> bool {
         let activity = Arc::new(self);
-        let program = op_builder.program();
 
         // Init time: map each template to a dispenser from its adapter,
         // then wrap with result traverser for consumption/capture.
@@ -1611,7 +1610,10 @@ impl Activity {
             }
         };
 
-        let mut dispensers: Vec<Arc<dyn OpDispenser>> = Vec::new();
+        // The activity's ops, in template order. Each holds its
+        // dispenser, what it was bound against, and its wrappers' sealed
+        // pull plan (SRD-121).
+        let mut ops: Vec<crate::bound_op::BoundOp> = Vec::new();
         let mut validation_metrics: Vec<Arc<validation::ValidationMetrics>> = Vec::new();
         // SRD-40b §6/§7 — one `Component` per **op dispenser**
         // (= per op template), not per op execution. Op
@@ -1628,14 +1630,6 @@ impl Activity {
         let mut dispenser_components: Vec<
             std::sync::Arc<std::sync::RwLock<nmbrs_metrics::component::Component>>,
         > = Vec::new();
-        // Per-template wrapper pull plan. Wrapper-side reads
-        // (validation, conditional, throttle) go through this
-        // `PullPlan` against the firing fiber's state — see
-        // SRD 31 §"Pull plan vs bind plan". Adapter-side reads
-        // moved to the generic `crate::wires::WireSource` surface
-        // at SRD-68 Push 5; the legacy `field_pulls` /
-        // `bind_plans` / `batch_configs` lists are retired.
-        let mut pull_plans_per_template: Vec<crate::fixture::PullPlan> = Vec::new();
         for template in templates {
             // Resolve adapter: per-template override or default
             let adapter_name = template
@@ -1827,10 +1821,13 @@ impl Activity {
             // surfaces any violation as `Err`. No
             // outside-the-dispenser-init phase for binders; the
             // map_op return signals the result.
-            match adapter
-                .map_op(template, op_builder.canonical_kernel_for_op(&template.name))
-                .await
-            {
+            //
+            // The op is bound first (SRD-121): the kernel `map_op` reads
+            // from, the program the wrappers' fixture resolves names
+            // against, and what each fiber's kernel for the op is bound
+            // from are one `OpBinding`, kept with the dispenser below.
+            let binding = op_builder.bind_op(&template.name);
+            match adapter.map_op(template, binding.kernel().clone()).await {
                 Ok(d) => {
                     let raw: Arc<dyn OpDispenser> = Arc::from(d);
 
@@ -1841,15 +1838,10 @@ impl Activity {
                     // sealed after the wrapper chain is complete and
                     // the resulting PullPlan drives cycle-time reads.
                     //
-                    // SRD-13d Phase 9 — when this op-template
-                    // materialised its own kernel, the fixture
-                    // builds its plan against THAT program so
-                    // pulls resolve in the op-template scope.
-                    // Flattened op-templates fall back to the
-                    // activity-wide program (same scope as before
-                    // Phase 9 landed).
-                    let template_program = op_builder.program_for_op(&template.name);
-                    let mut fx = crate::fixture::ScopeFixture::new(template_program.clone());
+                    // The fixture resolves names against the program
+                    // the op is bound against: its own op-template
+                    // program, or its phase's.
+                    let mut fx = crate::fixture::ScopeFixture::new(binding.program().clone());
 
                     // SRD-32a — resolve which wrappers fire and
                     // in what order. The plan is innermost-first;
@@ -1986,16 +1978,17 @@ impl Activity {
                         })
                         .or(activity.config.tries)
                         .or_else(|| {
-                            raw.canonical_kernel()
-                                .and_then(|k| {
-                                    use polydat::kernel::interp::Lookup as _;
-                                    polydat::kernel::interp::KernelLookup::new(k.as_ref())
-                                        .lookup("tries")
-                                })
-                                .and_then(|v| match v {
-                                    polydat::ast::Value::U64(n) => Some(n as u32),
-                                    _ => None,
-                                })
+                            {
+                                use polydat::kernel::interp::Lookup as _;
+                                polydat::kernel::interp::KernelLookup::new(
+                                    binding.kernel().as_ref(),
+                                )
+                                .lookup("tries")
+                            }
+                            .and_then(|v| match v {
+                                polydat::ast::Value::U64(n) => Some(n as u32),
+                                _ => None,
+                            })
                         })
                         .or_else(|| {
                             op_error_policy
@@ -2264,7 +2257,7 @@ impl Activity {
                                     current.clone(),
                                     template,
                                     &activity.labels,
-                                    Some(&program),
+                                    &binding,
                                     &mut fx,
                                     op_cells.clone(),
                                 ) {
@@ -2788,14 +2781,12 @@ impl Activity {
                         template.name.clone(),
                         /* records_attempts */ !has_tries_wrapper,
                     );
-                    dispensers.push(current);
-
-                    // Seal the per-template fixture. The PullPlan
-                    // drives cycle-time reads for every wrapper that
-                    // registered (validation ground truth, conditional
-                    // `if`, throttle `delay`). See SRD 31 §"Pull plan
-                    // vs bind plan".
-                    pull_plans_per_template.push(fx.seal());
+                    // Seal the per-template fixture into the op. The
+                    // PullPlan drives cycle-time reads for every wrapper
+                    // that registered (validation ground truth,
+                    // conditional `if`, throttle `delay`). See SRD 31
+                    // §"Pull plan vs bind plan".
+                    ops.push(crate::bound_op::BoundOp::new(current, binding, fx.seal()));
                 }
                 Err(e) => {
                     crate::diag!(
@@ -2807,10 +2798,11 @@ impl Activity {
                 }
             }
         }
-        let dispensers = Arc::new(dispensers);
+        let ops: Arc<[crate::bound_op::BoundOp]> = ops.into();
         // Register dispensers for adapter-specific metrics capture
-        activity.metrics.set_dispensers(dispensers.clone());
-        let pull_plans_per_template = Arc::new(pull_plans_per_template);
+        activity.metrics.set_dispensers(Arc::new(
+            ops.iter().map(|op| op.dispenser().clone()).collect(),
+        ));
 
         // `dryrun=dispenser` exit point. Every op template's
         // dispenser is constructed (map_op succeeded, wrapper
@@ -2823,7 +2815,7 @@ impl Activity {
                 crate::observer::LogLevel::Info,
                 "dryrun=dispenser: {} op-template dispenser(s) constructed; \
                  stopping before cycle execution",
-                dispensers.len()
+                ops.len()
             );
             return false;
         }
@@ -2900,8 +2892,7 @@ impl Activity {
         // cooperatively at the next cycle boundary when flagged.
         let pool_spawner: crate::fiber_pool::FiberSpawner = {
             let activity = activity.clone();
-            let dispensers_outer = dispensers.clone();
-            let pull_plans_outer = pull_plans_per_template.clone();
+            let ops_outer = ops.clone();
             let op_builder_outer = op_builder.clone();
             let rate_limiter_outer = rate_limiter.clone();
             let phase_arc_outer = phase_name_arc.clone();
@@ -2916,8 +2907,7 @@ impl Activity {
                 .unwrap_or_else(crate::polydat_nodes::runtime_context::empty_controls);
             Box::new(move |stop: crate::fiber_pool::StopFlag| {
                 let activity = activity.clone();
-                let dispensers = dispensers_outer.clone();
-                let pull_plans = pull_plans_outer.clone();
+                let ops = ops_outer.clone();
                 let op_builder = op_builder_outer.clone();
                 let rate_limiter = rate_limiter_outer.clone();
                 let phase_arc = phase_arc_outer.clone();
@@ -2948,8 +2938,7 @@ impl Activity {
                         async move {
                             executor_task(
                                 activity,
-                                dispensers,
-                                pull_plans,
+                                ops,
                                 op_builder,
                                 rate_limiter,
                                 stop,
@@ -4125,10 +4114,6 @@ fn publish_op_cells(cells: &crate::op_cells::OpCells, snapshot: &mut MetricSet, 
 ///
 /// Groups are determined at init time by analyzing capture
 /// declarations and references across templates.
-// `pull_plans`: per-template wrapper-side `PullPlan`s, sealed at init.
-// Drives cycle-time reads for validation / conditional / throttle
-// wrappers via memoized `PullHandle`s. See SRD 31 §"Pull plan vs bind
-// plan".
 /// One-shot daemon dispatch. Mirrors `executor_task`'s setup
 /// (FiberBuilder + per-op kernel attach) but dispatches the
 /// daemon's op exactly once, racing the in-flight future
@@ -4153,16 +4138,15 @@ fn publish_op_cells(cells: &crate::op_cells::OpCells, snapshot: &mut MetricSet, 
 ///   activity's ops-per-second ceiling.
 async fn daemon_dispatch(
     activity: Arc<Activity>,
-    dispensers: Arc<Vec<Arc<dyn OpDispenser>>>,
-    pull_plans: Arc<Vec<crate::fixture::PullPlan>>,
+    ops: Arc<[crate::bound_op::BoundOp]>,
     op_builder: Arc<crate::synthesis::OpBuilder>,
     template_idx: usize,
     op_name: String,
     stop: crate::daemon_pool::DaemonStopFlag,
 ) -> crate::daemon_pool::DaemonExit {
     let mut fiber = op_builder.create_fiber_builder();
-    fiber.attach_dispenser_kernels(&dispensers);
-    let dispenser = dispensers[template_idx].clone();
+    fiber.attach(&ops);
+    let dispenser = ops[template_idx].dispenser().clone();
     let fields = crate::adapter::ResolvedFields::new(Vec::new(), Vec::new());
     // Resolve the wrapper-side pull plan against this daemon fiber's
     // kernel — same as the cycle-pool path. Daemon ops carry wrappers
@@ -4172,7 +4156,7 @@ async fn daemon_dispatch(
     // cell written by an earlier stanza op gating `if: sstables > 1`)
     // are visible here because the daemon dispatches at its op-walk
     // position, after the writer op completed.
-    let pulls = fiber.resolve_pulls_for_idx(template_idx, &pull_plans[template_idx]);
+    let pulls = fiber.resolve_op_pulls(template_idx, &ops[template_idx]);
     let cycle_wires = fiber.cycle_wires(template_idx);
     let ctx = crate::fixture::ExecCtx::with_wires(&fields, &pulls, &cycle_wires);
 
@@ -4253,8 +4237,7 @@ async fn poll_daemon_stop(
 #[allow(clippy::too_many_arguments)]
 async fn executor_task(
     activity: Arc<Activity>,
-    dispensers: Arc<Vec<Arc<dyn OpDispenser>>>,
-    pull_plans: Arc<Vec<crate::fixture::PullPlan>>,
+    ops: Arc<[crate::bound_op::BoundOp]>,
     op_builder: Arc<crate::synthesis::OpBuilder>,
     // Optional activity-level rate limiter. `acquire` fires
     // once per cycle before adapter dispatch. There is no
@@ -4291,7 +4274,7 @@ async fn executor_task(
     let per_pos_rows: Vec<usize> = (0..stanza_positions)
         .map(|pos| {
             let (idx, _) = activity.op_sequence.get_with_index(pos as u64);
-            dispensers[idx].rows_per_op().max(1)
+            ops[idx].dispenser().rows_per_op().max(1)
         })
         .collect();
     let stanza_stride: usize = per_pos_rows.iter().sum::<usize>().max(1);
@@ -4309,14 +4292,10 @@ async fn executor_task(
     // One receiver per fiber; the race is a `select!` per dispatch.
     let mut shutdown_rx = crate::session_signals::subscribe_shutdown();
 
-    // SRD-68 Push 3 — materialise per-fiber subscope kernels from
-    // each dispenser's canonical kernel. The fiber holds them as
-    // `Vec<Option<PolydatKernel>>` indexed parallel to the dispenser
-    // registry; cycle dispatch reads `fiber.per_op_kernel(template_idx)`
-    // to populate `ExecCtx::wires` for the firing dispenser.
-    // Dispensers that return `None` from `canonical_kernel()` get
-    // a `None` slot and the cycle falls back to `NullWireSource`.
-    fiber.attach_dispenser_kernels(&dispensers);
+    // Bind this fiber's kernel for each op, from the op's own binding
+    // (SRD-68 I-4, SRD-121). Cycle dispatch reads the firing op's
+    // through `fiber.cycle_wires(template_idx)`.
+    fiber.attach(&ops);
 
     // Create per-fiber source reader (used for all phases).
     // Source-declared phases will eventually use the advancer model,
@@ -4669,16 +4648,14 @@ async fn executor_task(
                     .daemon_cancel_grace_ms
                     .map(std::time::Duration::from_millis);
                 let activity_d = activity.clone();
-                let dispensers_d = dispensers.clone();
-                let pull_plans_d = pull_plans.clone();
+                let ops_d = ops.clone();
                 let op_builder_d = op_builder.clone();
                 let phase_arc_d = phase_name_arc.clone();
                 let op_name_d = template.name.clone();
                 let spawn_result =
                     daemon_pool.try_spawn(op_name_d.clone(), cap, cancel_grace, move |stop| {
                         let activity = activity_d;
-                        let dispensers = dispensers_d;
-                        let pull_plans = pull_plans_d;
+                        let ops = ops_d;
                         let op_builder = op_builder_d;
                         let phase_arc = phase_arc_d;
                         let op_name = op_name_d;
@@ -4696,8 +4673,7 @@ async fn executor_task(
                                 phase_controls,
                                 daemon_dispatch(
                                     activity.clone(),
-                                    dispensers,
-                                    pull_plans,
+                                    ops,
                                     op_builder,
                                     template_idx,
                                     op_name.clone(),
@@ -4774,33 +4750,23 @@ async fn executor_task(
             // disjoint from `fields`: adapters see only `fields`,
             // wrappers see only `pulls`.
             //
-            // SRD-13d Phase 9 — when this op template materialised
-            // its own kernel, the plan was sealed against the
-            // op-template program; resolve_pulls_for_op picks
-            // that kernel's state. Flattened op-templates fall
-            // through to the main kernel (the workload program)
-            // — same call site, the lookup is idempotent.
-            let pulls = fiber.resolve_pulls_for_idx(template_idx, &pull_plans[template_idx]);
-            let dispenser = &dispensers[template_idx];
-            // SRD-68 invariant I-2: cycle-time reads against the
-            // firing dispenser's per-fiber kernel slot, exposed
-            // through the narrow `WireSource` trait. `CycleWires`
-            // wraps the per-fiber kernel handle for the cycle's
-            // duration so `WireSource::get` can drive output pulls
-            // (`pull(&mut state, …)` through interior mutability)
-            // alongside input/constant lookups. Dispensers with
-            // no canonical kernel (legacy adapters, wrapper
-            // delegates) fall through to the `NullWireSource`
-            // baseline `ExecCtx::new` provides.
-            // SRD-13f / SRD-68: cycle-time wire reads go through a
-            // single kernel handle — the dispenser's per-fiber
-            // op-template kernel. Every visible cross-scope wire
-            // was wired into that kernel at construction (cells
-            // for shared, folded constants for workload params,
+            // The plan was sealed against the program the op is bound
+            // against, and this fiber's kernel for the op was bound from
+            // the same binding (SRD-121).
+            let op = &ops[template_idx];
+            let pulls = fiber.resolve_op_pulls(template_idx, op);
+            let dispenser = op.dispenser();
+            // SRD-68 invariant I-2: cycle-time reads go through one
+            // kernel handle, this fiber's kernel for the firing op,
+            // exposed through the narrow `WireSource` trait.
+            // `CycleWires` wraps it for the cycle's duration so
+            // `WireSource::get` can drive output pulls alongside
+            // input/constant lookups. Every visible cross-scope wire
+            // was wired into that kernel at construction (cells for
+            // shared, folded constants for workload params,
             // construction-time slot setup + per-cycle refresh in
-            // `set_inputs` for other parent outputs). The local
-            // read API resolves every name; the wires layer never
-            // composes chains externally.
+            // `set_inputs` for other parent outputs); the wires layer
+            // never composes chains externally.
             let cycle_wires = fiber.cycle_wires(template_idx);
             let mut exec_ctx = crate::fixture::ExecCtx::with_wires(&fields, &pulls, &cycle_wires);
             // Hand the op the ACTUAL reserved sub-run length so a batch op
