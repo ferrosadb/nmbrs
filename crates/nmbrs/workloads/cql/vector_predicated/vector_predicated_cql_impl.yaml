@@ -45,6 +45,9 @@ params:
   # ── Adapter + endpoint.
   adapter: cql
   host: localhost
+  # Consistency level for every statement. Some services refuse the
+  # weaker levels for writes; override with `consistency=LOCAL_QUORUM`.
+  consistency: LOCAL_ONE
   keyspace: baselines
   replication: "{'class': 'SimpleStrategy', 'replication_factor': '1'}"
   vector_idx_suffix: _vector_idx

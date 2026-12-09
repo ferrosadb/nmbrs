@@ -47,6 +47,9 @@ params:
   keyspace: baselines
   table: compaction_test
   host: localhost
+  # Consistency level for every statement. Some services refuse the
+  # weaker levels for writes; override with `consistency=LOCAL_QUORUM`.
+  consistency: LOCAL_ONE
   concurrency: "100"
   replication: "{'class': 'SimpleStrategy', 'replication_factor': '1'}"
 

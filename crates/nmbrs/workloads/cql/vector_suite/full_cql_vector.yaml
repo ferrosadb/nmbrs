@@ -28,6 +28,9 @@ params:
   # specific request timeout.
   tries: 21
   host: localhost
+  # Consistency level for every statement. Some services refuse the
+  # weaker levels for writes; override with `consistency=LOCAL_QUORUM`.
+  consistency: LOCAL_ONE
   adapter: cql
   dataset: example
   # Identifier-safe form of the dataset name for table names
