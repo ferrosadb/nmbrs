@@ -58,6 +58,8 @@
 //! an extension other than `.yaml` / `.yml`, so a walk of the directory does
 //! not check it on its own account.
 
+#[cfg(test)]
+mod block_tests;
 pub mod metric_rule;
 
 use metric_rule::{MetricRule, MetricRuleDraft};
@@ -69,9 +71,12 @@ use std::time::{Duration, Instant};
 /// Default per-case run timeout, in seconds.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 90;
 
-/// Keywords recognized inside a `verify:` directive map (vs. case names).
+/// Keywords recognized inside a `verify:` directive map (vs. case names):
+/// every `#@` directive. A case map takes these keys and no other.
 const DIRECTIVE_KEYS: &[&str] = &[
     "run",
+    "again",
+    "session",
     "expect",
     "expect-fail",
     "check",
@@ -337,7 +342,7 @@ fn merge_verify_block(src: &str, plan: &mut VerifyPlan) -> Result<(), String> {
     match block {
         serde_yaml::Value::Sequence(items) => {
             for (i, item) in items.iter().enumerate() {
-                plan.cases.push(case_from_map(item, None, i)?);
+                plan.cases.push(case_from_map(item, None, i, false)?);
             }
         }
         serde_yaml::Value::Mapping(m) => {
@@ -348,18 +353,31 @@ fn merge_verify_block(src: &str, plan: &mut VerifyPlan) -> Result<(), String> {
                 .keys()
                 .all(|k| k.as_str().is_some_and(|s| DIRECTIVE_KEYS.contains(&s)));
             if all_directives {
-                // A single directive map — either a file-level `requires` skip
-                // or one unnamed case.
-                if let Some(req) = m.get("requires").and_then(|v| v.as_str()) {
+                // A single directive map: a file-level `requires`, one
+                // unnamed case, or both.
+                if let Some(req) = m.get("requires") {
+                    let req = req
+                        .as_str()
+                        .ok_or("verify: `requires` takes one condition")?;
                     plan.requires = Some(req.to_string());
-                } else {
-                    plan.cases.push(case_from_map(block, None, 0)?);
+                }
+                if m.keys().any(|k| k.as_str() != Some("requires")) {
+                    plan.cases.push(case_from_map(block, None, 0, true)?);
                 }
             } else {
-                // A name-keyed map: each key is a case name.
+                // A name-keyed map: each key is a case name. A key whose
+                // value is not a map is not a case; it is most often a
+                // directive misspelt in what was meant as a single case.
                 for (k, v) in m {
                     let name = k.as_str().ok_or("verify: case name must be a string")?;
-                    plan.cases.push(case_from_map(v, Some(name), 0)?);
+                    if !v.is_mapping() {
+                        return Err(format!(
+                            "verify: `{name}` is not a directive ({}), and is not a case: \
+                             a case is a map of directives",
+                            DIRECTIVE_KEYS.join(", ")
+                        ));
+                    }
+                    plan.cases.push(case_from_map(v, Some(name), 0, false)?);
                 }
             }
         }
@@ -370,20 +388,72 @@ fn merge_verify_block(src: &str, plan: &mut VerifyPlan) -> Result<(), String> {
 
 /// Build a case from a `verify:` entry map. `name_override` (the key in a
 /// name-keyed map) wins; else the entry's `case:` field; else `case-<idx>`.
+///
+/// The map takes the keys the `#@` directives are named by, with the same
+/// meanings, and nothing else: a key that is not one is refused, as an
+/// unknown `#@` directive is. `requires` is said once for the file, so it
+/// is allowed here only when the map is the whole `verify:` block
+/// (`file_level`), where the caller has read it.
 fn case_from_map(
     v: &serde_yaml::Value,
     name_override: Option<&str>,
     idx: usize,
+    file_level: bool,
 ) -> Result<VerifyCase, String> {
     let m = v.as_mapping().ok_or("verify: each case must be a map")?;
     let get = |k: &str| m.get(serde_yaml::Value::from(k));
-    let name = name_override
-        .map(String::from)
-        .or_else(|| get("case").and_then(|x| x.as_str()).map(String::from))
-        .unwrap_or_else(|| format!("case-{idx}"));
-    let mut case = VerifyCase::new(name);
-    if let Some(run) = get("run").and_then(|x| x.as_str()) {
+    let name = match (name_override, get("case")) {
+        (Some(name), _) => name.to_string(),
+        (None, Some(named)) => named
+            .as_str()
+            .ok_or("verify: `case` takes the case's name")?
+            .to_string(),
+        (None, None) => format!("case-{idx}"),
+    };
+    let said = |what: String| format!("verify: case '{name}': {what}");
+    for key in m.keys() {
+        let Some(key) = key.as_str() else {
+            return Err(said("a directive's name must be a string".to_string()));
+        };
+        if key == "expect_fail" {
+            return Err(EXPECT_FAIL_SPELLING.to_string());
+        }
+        if !DIRECTIVE_KEYS.contains(&key) {
+            return Err(said(format!(
+                "`{key}` is not a directive ({})",
+                DIRECTIVE_KEYS.join(", ")
+            )));
+        }
+        if key == "requires" && !file_level {
+            return Err(said(
+                "`requires` is said once for the file, beside its cases, not in one".to_string(),
+            ));
+        }
+    }
+    let mut case = VerifyCase::new(name.clone());
+    if let Some(run) = get("run") {
+        let run = run
+            .as_str()
+            .ok_or_else(|| said("`run` takes the run's arguments as one string".to_string()))?;
         case.run_args = run.split_whitespace().map(String::from).collect();
+    }
+    for args in strings_of(get("again")).map_err(|e| {
+        said(format!(
+            "`again` takes an argument string or a list of them: {e}"
+        ))
+    })? {
+        case.again
+            .push(args.split_whitespace().map(String::from).collect());
+    }
+    match get("session").map(|x| x.as_str()) {
+        None => {}
+        Some(Some("cwd")) => case.session_cwd = true,
+        Some(other) => {
+            return Err(said(format!(
+                "unknown `session: {}` (only `cwd`)",
+                other.unwrap_or("<not a string>")
+            )));
+        }
     }
     if let Some(path) = get("check") {
         let path = path
@@ -400,30 +470,43 @@ fn case_from_map(
         }
         Some(rule) => case.metrics.push(metric_from_map(&case.name, rule)?),
     }
-    for s in strings_of(get("expect")) {
-        case.expects.push(compile(&s)?);
+    for (key, into) in [
+        ("expect", &mut case.expects),
+        ("expect-fail", &mut case.expect_fails),
+    ] {
+        for s in strings_of(get(key))
+            .map_err(|e| said(format!("`{key}` takes a regex or a list of them: {e}")))?
+        {
+            into.push(compile(&s)?);
+        }
     }
-    if get("expect_fail").is_some() {
-        return Err(EXPECT_FAIL_SPELLING.to_string());
-    }
-    for s in strings_of(get("expect-fail")) {
-        case.expect_fails.push(compile(&s)?);
-    }
-    if let Some(t) = get("timeout").and_then(|x| x.as_u64()) {
-        case.timeout = t;
+    if let Some(t) = get("timeout") {
+        case.timeout = t
+            .as_u64()
+            .ok_or_else(|| said("`timeout` takes a whole number of seconds".to_string()))?;
     }
     Ok(case)
 }
 
-/// A scalar string or a sequence of strings → `Vec<String>`.
-fn strings_of(v: Option<&serde_yaml::Value>) -> Vec<String> {
+/// A scalar string or a sequence of strings → `Vec<String>`. Anything else
+/// (a number, a map, a list holding one) is refused with what it was.
+fn strings_of(v: Option<&serde_yaml::Value>) -> Result<Vec<String>, String> {
+    let not_a_string = |x: &serde_yaml::Value| {
+        format!(
+            "got {}",
+            serde_yaml::to_string(x)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|_| "a value that is not a string".to_string())
+        )
+    };
     match v {
-        Some(serde_yaml::Value::String(s)) => vec![s.clone()],
+        None => Ok(Vec::new()),
+        Some(serde_yaml::Value::String(s)) => Ok(vec![s.clone()]),
         Some(serde_yaml::Value::Sequence(items)) => items
             .iter()
-            .filter_map(|x| x.as_str().map(String::from))
+            .map(|x| x.as_str().map(String::from).ok_or_else(|| not_a_string(x)))
             .collect(),
-        _ => Vec::new(),
+        Some(other) => Err(not_a_string(other)),
     }
 }
 

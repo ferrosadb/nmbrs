@@ -56,11 +56,19 @@ verify:
   overload: { expect-fail: error_rate_exceeded }
 ```
 
+A case in a `verify:` block takes the directives below as its keys, with
+the meanings they have in comments, and no other key: a misspelt one is
+refused when the file is read, as an unknown `#@` directive is.
+`requires` is for the file, so it is written beside the cases and not in
+one.
+
 ## Directives
 
 | Directive | Meaning |
 |---|---|
 | `run <args>` | CLI args for this case (`scenario=…`, `key=value`, …). Default: bare. |
+| `again <args>` | Run the workload once more in the same sandbox, after `run` and any earlier `again`, with these args and the session state kept. Every invocation but the last must succeed; `expect` reads the output of all of them together. Repeatable; in YAML, a string or a list. |
+| `session cwd` | Do not give the run a session path: its sessions land under the sandbox's own `sessions/`, for behaviour keyed to `sessions/latest`. In YAML, `session: cwd`. |
 | `expect <regex>` | A regex that **must** match the run's combined stdout+stderr. Repeatable; in YAML, a string or a list. |
 | `expect-fail <regex>` | The run must exit **non-zero** *and* match `<regex>` (for workloads that demonstrate an error). |
 | `requires <reason>` | Skip this file (e.g. it needs external infrastructure); the reason is reported. |
