@@ -599,17 +599,6 @@ fn explain_source(source: &str) {
                         println!();
                     }
 
-                    println!("{bold}Outputs:{reset}");
-                    for name in program.output_names() {
-                        if let Some((node_idx, _)) = program.resolve_output(name) {
-                            let level = program.node_compile_level(node_idx);
-                            let level_str = format!("{level:?}");
-                            let color = if level_str.contains("3") { green } else { "" };
-                            println!("  {name}: {color}{level_str}{reset}");
-                        }
-                    }
-                    println!();
-
                     println!(
                         "{bold}Summary:{reset} {} nodes, {} outputs, {} constant(s) folded",
                         program.node_count(),
@@ -631,13 +620,15 @@ fn explain_source(source: &str) {
     // resolved graph it analysed is private). The kernel reports the
     // provenance the selector chose (`Kernel::engine`) and what the
     // engine decided for the program (`Kernel::plan`: native
-    // segments / closure steps / interpreted nodes).
+    // segments / closure steps / interpreted nodes), and where each
+    // output runs on that engine (`Kernel::regions`).
     if let Ok(asm) = compile_polydat_to_assembler(source) {
         use polydat::{Engine, Provenance};
         match asm.compile_with(Engine::Native(Provenance::Auto)) {
             Ok(kernel) => {
                 println!("{bold}Engine Selection:{reset}");
                 println!("  → {green}{}{reset} — {}", kernel.engine(), kernel.plan());
+                print_output_regions(kernel.as_ref(), dim, reset, green);
                 println!();
             }
             Err(refusal) => {
@@ -649,8 +640,37 @@ fn explain_source(source: &str) {
                     println!("{bold}Engine Selection (closures):{reset}");
                     println!("  {dim}native refused: {refusal}{reset}");
                     println!("  → {green}{}{reset} — {}", kernel.engine(), kernel.plan());
+                    print_output_regions(kernel.as_ref(), dim, reset, green);
                     println!();
                 }
+            }
+        }
+    }
+}
+
+/// Each output of `kernel`, the kind of region that produces it on the
+/// engine the kernel runs, and, outside native code, why each node of
+/// that region is there.
+fn print_output_regions(kernel: &dyn polydat::Kernel, dim: &str, reset: &str, green: &str) {
+    use polydat::RegionKind;
+    let regions = kernel.regions();
+    println!("  {dim}outputs:{reset}");
+    for name in kernel.output_names() {
+        let Some((index, region)) = regions.region_of_output(&name) else {
+            continue;
+        };
+        let color = if region.kind == RegionKind::NativeSegment {
+            green
+        } else {
+            ""
+        };
+        println!(
+            "    {name}: {color}{}{reset} {dim}#{index}{reset}",
+            region.kind
+        );
+        for node in &region.nodes {
+            if let Some(why) = &node.not_native {
+                println!("      {dim}{node}: {why}{reset}");
             }
         }
     }
