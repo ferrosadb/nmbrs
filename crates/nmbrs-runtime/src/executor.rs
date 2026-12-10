@@ -2371,6 +2371,18 @@ fn runtime_iterate(
     use polydat::iteration::comprehension::{NoneRead, evaluate_for_iteration_with_none_reads};
     use polydat::kernel::ScopeCoord;
 
+    let (validated, warnings) = crate::comprehension_checks::validate_for_dispense(
+        comprehension,
+        parent.as_ref(),
+        ctx.strict,
+    )?;
+    if !ctx.pre_map_only {
+        for warning in &warnings {
+            crate::diag!(crate::observer::LogLevel::Warn, "warning: {warning}");
+        }
+    }
+    let comprehension: &polydat::iteration::comprehension::Comprehension = &validated;
+
     // The evaluator reads names through `Lookup` — the parent kernel
     // is the scope; the canonical program is only needed below, to
     // materialise each tuple's per-iteration kernel.
@@ -2379,7 +2391,7 @@ fn runtime_iterate(
     crate::comprehension_checks::check_filter_names(comprehension, parent.as_ref())?;
 
     let (evaluated, none_reads) =
-        evaluate_for_iteration_with_none_reads(comprehension, parent.as_ref())
+        evaluate_for_iteration_with_none_reads(&validated, parent.as_ref())
             .map_err(|e| e.to_string())?;
 
     // A filter that kept nothing is refused, not run as an empty loop

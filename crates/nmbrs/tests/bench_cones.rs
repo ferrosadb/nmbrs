@@ -21,16 +21,23 @@ fn bench(expr: &str) -> String {
 
 #[test]
 fn cones_flag_reports_fusion_and_residue() {
+    // From polydat 0.14 `default_or` joins the cone: a node that takes
+    // a None input itself fuses when every input from outside it is a
+    // coordinate or a literal. The constant and the input's port stay
+    // in the interpreter.
     let text = bench("default_or(add(mul(cycle, 3), 7), 9)");
     assert!(
         text.contains("Lattice (jit=auto)"),
         "section header: {text}"
     );
     assert!(
-        text.contains("jit_cone[mul+add]"),
+        text.contains("jit_cone[mul+add+default_or]"),
         "cone with members: {text}"
     );
-    assert!(text.contains("default_or"), "residue listed: {text}");
+    assert!(
+        text.contains("interp __port_cycle"),
+        "residue listed: {text}"
+    );
     assert!(
         text.contains("p3-classifiable") || text.contains("p2-capable") || text.contains("p1-only"),
         "residue carries lattice tiers: {text}"

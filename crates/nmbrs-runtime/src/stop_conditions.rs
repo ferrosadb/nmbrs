@@ -326,7 +326,7 @@ pub fn compile_stop_condition(
             continue;
         }
         if let Some(cell) = cells.iter().find(|c| c.name == referenced) {
-            matter.extern_wire_typed(&cell.name, cell.port_type);
+            matter.extern_wire_typed(&cell.name, cell.port_type());
         }
     }
     matter.bind(

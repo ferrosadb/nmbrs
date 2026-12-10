@@ -89,6 +89,10 @@ pub enum WriteOutcome {
     /// change and the kernel is re-initialized, never by a write to its
     /// own slot. `reason` is polydat's diagnostic.
     Const { reason: String },
+    /// The slot is bound to a parent scope's computed output, which
+    /// only the parent's pulls write: the value belongs in the parent.
+    /// `reason` is polydat's diagnostic.
+    ReadOnly { reason: String },
 }
 
 /// Why a [`write_input`] did not land.
@@ -119,12 +123,22 @@ impl From<HostWriteError> for WriteOutcome {
         let reason = e.to_string();
         match e {
             HostWriteError::Write(WriteError::UnknownWire { .. }) => WriteOutcome::NoSlot,
-            HostWriteError::Write(WriteError::CoordinateSlot { .. }) => {
-                WriteOutcome::Coordinate { reason }
-            }
+            HostWriteError::Write(
+                WriteError::CoordinateSlot { .. }
+                | WriteError::RegisterCoordinate { .. }
+                | WriteError::U64Coordinate { .. },
+            ) => WriteOutcome::Coordinate { reason },
             HostWriteError::Write(WriteError::ConstSlot { .. }) => WriteOutcome::Const { reason },
-            HostWriteError::Write(WriteError::TypeMismatch { .. })
-            | HostWriteError::Write(WriteError::FromParent { .. })
+            HostWriteError::Write(WriteError::ReadOnly { .. }) => WriteOutcome::ReadOnly { reason },
+            // A value outside a narrow type's range is not a value of
+            // that type; an extern named where a coordinate is wanted is
+            // the wrong kind of input for the write.
+            HostWriteError::Write(
+                WriteError::TypeMismatch { .. }
+                | WriteError::OutOfRange { .. }
+                | WriteError::FromParent { .. }
+                | WriteError::ExternSlot { .. },
+            )
             | HostWriteError::Convert { .. } => WriteOutcome::TypeMismatch { reason },
         }
     }

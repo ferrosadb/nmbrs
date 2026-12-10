@@ -13,11 +13,46 @@
 //!   from polydat's own name-closure check (`unresolved_names`);
 //! - a filter that keeps none of the tuples its source produced is an
 //!   error.
+//!
+//! Before either, a comprehension is validated as polydat's own `for`
+//! statement validates one ([`validate_for_dispense`]).
 
+use polydat::iteration::comprehension::flatten::flatten_static_sources;
 use polydat::iteration::comprehension::{
-    ClauseYield, Comprehension, ReadSite, Surface, unresolved_names,
+    ClauseYield, Comprehension, ReadSite, Surface, Validated, check_dispensable, unresolved_names,
+    validate,
 };
 use polydat::kernel::interp::Lookup;
+
+/// Validate a scenario comprehension as polydat's `for` statement does
+/// before it dispenses tuples: context-free sources flattened against
+/// `scope`, the V-axioms checked (`Strict` mode promotes degenerate
+/// compositions to errors), and a continuous space with no sampling
+/// order refused.
+///
+/// polydat evaluates only a [`Validated`] tree. The degenerate
+/// compositions a `Permissive` validation accepts come back as text, for
+/// the caller to report.
+pub(crate) fn validate_for_dispense(
+    comp: &Comprehension,
+    scope: &dyn Lookup,
+    strict: bool,
+) -> Result<(Validated, Vec<String>), String> {
+    let mode = if strict {
+        polydat::iteration::comprehension::validate::Mode::Strict
+    } else {
+        polydat::iteration::comprehension::validate::Mode::Permissive
+    };
+    let flat = flatten_static_sources(comp, scope);
+    let validated = validate(&flat, mode).map_err(|e| format!("for_each: {e}"))?;
+    check_dispensable(&validated).map_err(|e| format!("for_each: {e}"))?;
+    let warnings = validated
+        .warnings()
+        .iter()
+        .map(|w| format!("for_each: {w}"))
+        .collect();
+    Ok((validated, warnings))
+}
 
 /// Refuse a filter that reads a name bound nowhere.
 ///
@@ -133,8 +168,9 @@ mod tests {
         let comp = parse_comprehension_algebra(text).expect("parse");
         let scope = kernel();
         let names = check_filter_names(&comp, &scope);
+        let (valid, _) = validate_for_dispense(&comp, &scope, false).expect("validate");
         let (evaluated, _) =
-            evaluate_for_iteration_with_none_reads(&comp, &scope).expect("evaluate");
+            evaluate_for_iteration_with_none_reads(&valid, &scope).expect("evaluate");
         let empty = empty_filter_error(&comp, evaluated.tuples.len(), &evaluated.clauses);
         (names, empty)
     }

@@ -92,7 +92,7 @@ wrote in a numeric position. It never re-types a string param.
 Comprehension sources are evaluated by polydat (SRD-18c ownership
 note), so the second consequence was put to polydat on 2026-12-02
 and answered in polydat 0.13.0 (comprehension spec §3.1.5).
-nmbrs builds on 0.13.1. Against a scope holding
+nmbrs builds on 0.14.0, which keeps the 0.13.1 column. Against a scope holding
 `load_timeout_1m: str = "30m"` and `load_timeout_10m: str = "2.5h"`:
 
 | Source | `lt` under 0.12.0 | `lt` under 0.13.1 |

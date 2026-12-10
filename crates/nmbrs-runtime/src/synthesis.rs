@@ -828,7 +828,10 @@ impl FiberBuilder {
                 &format!("commit_op_template_write_throughs_for_idx: idx {template_idx}"),
             );
         }
-        self.per_op[template_idx].kernel.commit_write_throughs()
+        self.per_op[template_idx]
+            .kernel
+            .commit_write_throughs()
+            .map_err(|e| e.to_string())
     }
 
     /// Per-cycle: pull the op-template kernel's **side-effecting**

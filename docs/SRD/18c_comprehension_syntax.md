@@ -312,7 +312,7 @@ Two name rules of the filter made the empty result easy to reach
   under 0.12.0. With `size` bound to the string `1m`,
   `regex_match({size}, "^(1m)$")` evaluated `regex_match(1m, …)`,
   where `1m` is the number 0.001, and kept nothing without an
-  error. polydat 0.13.0, which nmbrs builds on, reads a placeholder
+  error. polydat 0.13.0 and later (nmbrs builds on 0.14.0) reads a placeholder
   that is a whole operand of a predicate as its value with its
   type (polydat spec §3.1.5), so
   `regex_match({size}, {select_sizes})` tests the strings. The
@@ -320,6 +320,27 @@ Two name rules of the filter made the empty result easy to reach
   unchanged and equivalent. A call argument in a *source*
   (`x in f({name})`) is still text; a string argument there is
   quoted by the author.
+
+### A comprehension is validated before it runs (amendment 2026-12-10, implemented)
+
+From polydat 0.14.0 the evaluator takes only a comprehension that
+polydat's `validate` accepted (polydat spec §5, §9.6). nmbrs
+validates each scenario comprehension where it evaluates it, the
+way polydat's own `for` statement does:
+
+- context-free sources are flattened against the scope first
+  (`flatten_static_sources`), so a generator call whose arguments
+  are all known is judged by its values;
+- the V-axioms (V1, V2, V4–V9) are errors. Under `strict` a
+  degenerate composition, such as a lattice order over one axis,
+  is an error too; otherwise it is a warning in the session log;
+- a continuous space with no sampling order is refused
+  (`check_dispensable`), since it has no tuples to iterate. A
+  scenario node with an `optimize:` block samples continuous axes
+  itself and is not evaluated this way.
+
+The error is the scenario node's, with its YAML location, like
+every other refusal of the comprehension.
 
 ---
 
