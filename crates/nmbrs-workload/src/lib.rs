@@ -105,6 +105,9 @@ pub mod polydat_matter;
 pub mod port_types;
 pub mod report;
 pub mod report_synth;
+/// Lowering of a scenario-tree `set:` node, coerced to the params it
+/// overrides.
+mod set_sugar;
 pub mod spectest;
 /// SRD-85 deep workload suggestions — the shared "did you mean"
 /// set over the local file hierarchy and the bundled catalog,

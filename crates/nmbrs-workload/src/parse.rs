@@ -65,8 +65,15 @@ pub fn parse_workload(
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
+    // The params as written (after `extends:` merging): the default of
+    // each is the type a `set:` override of it is coerced to.
+    let yaml_params = extract_string_map(obj.get("params"));
     let mut scenario_parse_errors: Vec<String> = Vec::new();
-    let mut scenarios = parse_scenarios(obj.get("scenarios"), &mut scenario_parse_errors);
+    let mut scenarios = parse_scenarios(
+        obj.get("scenarios"),
+        &yaml_params,
+        &mut scenario_parse_errors,
+    );
     // Resolve `scenario: <name>` includes after every scenario
     // has been parsed so forward references work and cycles are
     // detected with the full graph available. An implementation's
@@ -173,7 +180,6 @@ pub fn parse_workload(
 
     // Stage 7: Resolve workload parameters
     // Priority: CLI params > workload defaults > env vars
-    let yaml_params = extract_string_map(obj.get("params"));
 
     // Stage 7.5: ops instantiated from op templates carry the
     // template's interface as a BOUND interface; every `needs` wire
@@ -664,6 +670,7 @@ pub fn parse_ops(yaml_source: &str) -> Result<Vec<ParsedOp>, String> {
 
 fn parse_scenarios(
     val: Option<&JVal>,
+    params: &HashMap<String, String>,
     errors: &mut Vec<String>,
 ) -> HashMap<String, Vec<ScenarioNode>> {
     let mut scenarios = HashMap::new();
@@ -675,7 +682,7 @@ fn parse_scenarios(
     };
 
     for (scenario_name, steps_val) in obj {
-        let nodes = parse_scenario_nodes_with_errors(steps_val, scenario_name, errors);
+        let nodes = parse_scenario_nodes_with_errors(steps_val, scenario_name, params, errors);
         scenarios.insert(scenario_name.clone(), nodes);
     }
     scenarios
@@ -693,16 +700,17 @@ fn parse_scenarios(
 fn parse_scenario_nodes_with_errors(
     val: &JVal,
     scenario_name: &str,
+    params: &HashMap<String, String>,
     errors: &mut Vec<String>,
 ) -> Vec<ScenarioNode> {
     match val {
         JVal::Array(arr) => arr
             .iter()
-            .flat_map(|item| parse_scenario_nodes_with_errors(item, scenario_name, errors))
+            .flat_map(|item| parse_scenario_nodes_with_errors(item, scenario_name, params, errors))
             .collect(),
         JVal::Object(obj) => {
             if has_recognised_scenario_key(obj) {
-                return parse_scenario_nodes(val);
+                return parse_scenario_nodes(val, params);
             }
             // No recognized scenario-node key. Two legitimate
             // shapes can land here:
@@ -744,9 +752,9 @@ fn parse_scenario_nodes_with_errors(
             }
             // All values are strings — legacy command-string
             // form. Route through the legacy catch-all.
-            parse_scenario_nodes(val)
+            parse_scenario_nodes(val, params)
         }
-        _ => parse_scenario_nodes(val),
+        _ => parse_scenario_nodes(val, params),
     }
 }
 
@@ -759,63 +767,6 @@ fn has_recognised_scenario_key(obj: &serde_json::Map<String, JVal>) -> bool {
     crate::vocab::scenario_node_keys()
         .iter()
         .any(|k| obj.contains_key(*k))
-}
-
-/// Emit the polydat RHS for a scenario `set:` value. A **bare identifier is a
-/// wire REFERENCE**, consistent with comprehension r-values (SRD-18f): so
-/// `set: { x: mnc }` binds `mnc`'s value, and an unresolved bare name is a
-/// hard error at scope synthesis. A number/bool is that literal; a YAML
-/// sequence is a list (of references / literals). A STRING literal must be
-/// written explicitly as a polydat-quoted scalar — `'"verbose"'` in YAML —
-/// because the pipeline's serde round-trips strip ordinary YAML quotes,
-/// leaving a bare word indistinguishable from a reference.
-fn emit_set_value_literal(value: &JVal) -> String {
-    match value {
-        JVal::Number(n) => n.to_string(),
-        JVal::Bool(b) => b.to_string(),
-        JVal::Null => "\"\"".to_string(),
-        // A YAML sequence is a list literal; its elements are references
-        // (bare) or literals.
-        JVal::Array(elems) => {
-            let parts: Vec<String> = elems.iter().map(emit_set_array_element).collect();
-            format!("[{}]", parts.join(", "))
-        }
-        JVal::String(s) => {
-            let t = s.trim();
-            if is_polydat_quoted_string(t) {
-                // Explicit polydat string literal (`'"verbose"'` in YAML).
-                t.to_string()
-            } else if crate::bindpoints::is_bare_identifier(t) {
-                // Bare identifier ⇒ a wire reference (unquoted; polydat
-                // resolves it against the in-scope chain).
-                t.to_string()
-            } else {
-                // Free text / `{name}` templates ⇒ a string literal.
-                let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
-                format!("\"{escaped}\"")
-            }
-        }
-        other => {
-            let escaped = other.to_string().replace('\\', "\\\\").replace('"', "\\\"");
-            format!("\"{escaped}\"")
-        }
-    }
-}
-
-/// One element of a `set:` sequence value: a bare-identifier element is a
-/// reference (unquoted), a number/bool is its literal, any other string is a
-/// quoted string element.
-fn emit_set_array_element(e: &JVal) -> String {
-    match e {
-        JVal::String(s) if crate::bindpoints::is_bare_identifier(s.trim()) => s.trim().to_string(),
-        JVal::Number(n) => n.to_string(),
-        JVal::Bool(b) => b.to_string(),
-        JVal::String(s) => {
-            let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
-            format!("\"{escaped}\"")
-        }
-        other => other.to_string(),
-    }
 }
 
 /// Recursively parse scenario nodes from YAML.
@@ -880,14 +831,19 @@ fn parse_continue_if(val: Option<&JVal>) -> Option<ContinueIfSpec> {
     }
 }
 
-fn parse_scenario_nodes(val: &JVal) -> Vec<ScenarioNode> {
+/// `params` are the workload's params as written, which a `set:` node's
+/// values are coerced to.
+fn parse_scenario_nodes(val: &JVal, params: &HashMap<String, String>) -> Vec<ScenarioNode> {
     match val {
         JVal::String(s) => vec![ScenarioNode::Phase(s.clone())],
-        JVal::Array(arr) => arr.iter().flat_map(parse_scenario_nodes).collect(),
+        JVal::Array(arr) => arr
+            .iter()
+            .flat_map(|item| parse_scenario_nodes(item, params))
+            .collect(),
         JVal::Object(obj) => {
             let children = obj
                 .get("phases")
-                .map(parse_scenario_nodes)
+                .map(|phases| parse_scenario_nodes(phases, params))
                 .unwrap_or_default();
             let counter = obj
                 .get("counter")
@@ -1032,7 +988,7 @@ fn parse_scenario_nodes(val: &JVal) -> Vec<ScenarioNode> {
                                 // routes through the standard parse
                                 // path so list entries can be
                                 // heterogeneous.
-                                _ => parse_scenario_nodes(item),
+                                _ => parse_scenario_nodes(item, params),
                             }
                         })
                         .collect(),
@@ -1199,22 +1155,10 @@ fn parse_scenario_nodes(val: &JVal) -> Vec<ScenarioNode> {
                     // lifetime — author doesn't need to think
                     // about which path the runtime takes.
                     //
-                    // Each value lowers to `const NAME := <rhs>` via
-                    // `emit_set_value_literal`. A BARE identifier is a wire
-                    // reference (consistent with comprehension r-values,
-                    // SRD-18f) — `set: { x: mnc }` binds mnc's value, and an
-                    // unresolved bare name is a hard error at scope synthesis.
-                    // Numbers/bools are literals; a YAML sequence is a list. A
-                    // string literal is the explicit polydat-quoted form
-                    // `'"verbose"'` (ordinary YAML quotes don't survive the
-                    // pipeline's serde round-trips).
-                    let mut source = String::new();
-                    for (name, value) in &pairs {
-                        source.push_str(&format!(
-                            "const {name} := {}\n",
-                            emit_set_value_literal(value),
-                        ));
-                    }
+                    // Each value lowers to `const NAME := <rhs>`, coerced
+                    // to the type of the workload param it overrides
+                    // (`set_sugar`).
+                    let source = crate::set_sugar::lower_set_pairs(&pairs, params);
                     vec![ScenarioNode::Bindings { source, children }]
                 }
             } else {
@@ -3791,33 +3735,6 @@ fn extract_string_map(val: Option<&JVal>) -> HashMap<String, String> {
         }
     }
     map
-}
-
-// Shared classifier helpers — the `set:` block parser routes
-// every value through the same shape detection so the numeric /
-// array-literal / quoted-string surface is consistent.
-
-fn is_polydat_quoted_string(s: &str) -> bool {
-    if s.len() < 2 {
-        return false;
-    }
-    if !s.starts_with('"') || !s.ends_with('"') {
-        return false;
-    }
-    let bytes = s.as_bytes();
-    let mut i = 1;
-    let last = bytes.len() - 1;
-    while i < last {
-        if bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'"' {
-            return false;
-        }
-        i += 1;
-    }
-    true
 }
 
 fn extract_value_map(val: Option<&JVal>) -> HashMap<String, JVal> {

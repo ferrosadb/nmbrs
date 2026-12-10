@@ -331,13 +331,41 @@ scenarios:
 ```
 
 The parser desugars `set: { name: value, … }` to a `bindings:`
-node carrying one `init NAME = <polydat-literal>` line per pair.
-Multiple keys produce sibling `init` lines in the same source
-body, in declaration order. Value-literal rules:
+node carrying one `const NAME := <rhs>` line per pair
+(`crates/nmbrs-workload/src/set_sugar.rs`). Multiple keys produce
+sibling lines in the same source body, in declaration order.
 
-- numeric-parseable → bare (no quotes): `set: { count: 100 }`
-  → `init count = 100`
+A value that overrides a workload param is coerced to that
+param's type, by the rule a CLI override follows (SRD-21 §"A
+param's type is its declared default's"; amendment 2026-12-10):
+
+- over a param with a numeric default, a value written as a
+  number, a quoted number or a magnitude is that number:
+  `main_ms: 5000`, `main_ms: "5000"` and `main_ms: 5k` are each
+  `const main_ms := 5000`;
+- over any other scalar param (a workload-root param whose default
+  is text, `true` or `false` is a string), a number or a bool is
+  its text: `set: { mode: 5 }` is `const mode := "5"`;
+- over a list param or an `env:` param, the value is lowered as
+  written.
+
+polydat 0.14 refuses binding a value of one type over a param
+input of another, so without the coercion a quoted number over a
+numeric param fails the scope's binding.
+
+A value that is a wire reference (a bare identifier) is not
+coerced: its type is the wire's, known only at run time. To give
+a string param the text of a wire of another type, interpolate
+it: `enable_hierarchy: "{eh}"`.
+
+A value for a name that is no workload param is lowered as
+written:
+
+- numeric-parseable YAML number → bare: `set: { count: 100 }`
+  → `const count := 100`
 - `true` / `false` → bare boolean
+- a bare identifier → a wire reference
+- a polydat-quoted string (`'"verbose"'` in YAML) → as written
 - everything else → quoted Polydat string literal with `\` and `"`
   escaped
 

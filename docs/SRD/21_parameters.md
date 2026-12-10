@@ -65,7 +65,12 @@ holds wherever the param is used. Two consequences:
 1. **Overrides are coerced to it** (shipped). `max_size=10m`
    against a default of `1000000` is the integer 10,000,000. An
    override of a param whose default is a string is left as
-   written, so a profile named `100m` stays a name.
+   written, so a profile named `100m` stays a name. A scenario
+   `set:` is an override too and follows the same rule
+   (amendment 2026-12-10; SRD-18 §"Sugar form: set:"):
+   `set: { main_ms: "5000" }` over a numeric `main_ms` is the
+   number 5000, and a number or bool set over a string param is
+   its text.
 2. **A reference keeps it** (true from polydat 0.13.1). A param
    whose default is a string is a string
    at every point it is read, including a comprehension source.
