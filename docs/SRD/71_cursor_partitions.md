@@ -446,12 +446,12 @@ cursors declared with `over`; a narrowing that resolves to
 
 ### Comprehension syntax for partition iteration
 
-> **Ownership note:** The `for: "p in cursor.partitions"`
+> **Ownership note:** The `for: "p in partitions(cursor)"`
 > pattern below is **standard polydat clause-over-list
 > semantics** per polydat spec §3.1 (clause) + §8.1 (single-
-> for desugaring). SRD-71 owns only the cursor-side surface —
-> the `cursor.partitions` projection wire, the cursor-
-> declaration `over <iter-var>` clause, the partition-spec
+> for desugaring), over polydat's `partitions(spec[, extent])`
+> generator. SRD-71 owns only the cursor-side surface — the
+> cursor-declaration `over <iter-var>` clause, the partition-spec
 > language (`2%,10%,*%`, `fib:7`, etc.), and the CLI workload-
 > param surface. The comprehension semantics that drive the
 > iteration are owned by the polydat spec
@@ -459,19 +459,30 @@ cursors declared with `over`; a narrowing that resolves to
 > NOT extend polydat's comprehension algebra; it composes with
 > it.
 
+> **Amendment 2026-12-10 (polydat 0.14.0):** the iteration
+> source was `<param>.partitions`. That spelling worked only
+> because polydat 0.13 resolved a dotted `.partitions` over any
+> string wire. From 0.14.0 a dotted `<name>.partitions` is the
+> projection of a *cursor declared in the same scope*
+> (polydat `for_traversal.md` §projection sources), and polydat
+> names `partitions(spec)` as the form for a spec string. A
+> workload param is a spec string, not a cursor, so the source is
+> `partitions(<param>)`. The partitions are the same: the spec
+> resolves against the default extent 100 either way.
+
 Iteration is **explicit and named**. The workload author opts in
 at two sites that must agree on a name:
 
-1. The scenario-tree `for:` clause iterates the parameter's
-   partition projection wire (`<param>.partitions`) and binds
-   an iter-var.
+1. The scenario-tree `for:` clause iterates the partition list
+   the parameter's spec resolves to (`partitions(<param>)`) and
+   binds an iter-var.
 2. The phase's cursor declaration names that iter-var via an
    `over <name>` clause.
 
 ```yaml
 scenarios:
   sweep:
-    - for: "p in cursor.partitions"
+    - for: "p in partitions(cursor)"
       phases:
         - my_phase
 
@@ -492,7 +503,7 @@ Tuple-destructuring works the same way as for other
 comprehensions:
 
 ```yaml
-- for: "(idx, start_pct, end_pct, _, _) in cursor.partitions"
+- for: "(idx, start_pct, end_pct, _, _) in partitions(cursor)"
   phases:
     - my_phase
 ```
@@ -511,8 +522,8 @@ The `over cursor` form follows whatever the parameter's current
 state is. With a single-partition spec, `q` narrows directly.
 With a multi-partition spec and no enclosing iteration, the
 cursor declaration is a startup error — the diagnostic points at
-the missing `for: "p in cursor.partitions"` iteration. (The
-`.partitions` projection is the *iteration* surface; the `over`
+the missing `for: "p in partitions(cursor)"` iteration. (The
+`partitions(...)` source is the *iteration* surface; the `over`
 clause takes the bare parameter name.) A quoted literal spec
 also works for workload-author-pinned narrowing:
 `over "0..53%"`.
@@ -637,9 +648,9 @@ a cursor that wasn't declared `over` something.
 #### Driving an iteration
 
 A declared cursor parameter — the default `cursor` or a
-custom-named one like `warmup_cursor` — surfaces a sibling wire
-`<param>.partitions` at workload scope, carrying the resolved
-partition list as `(idx, start_pct, end_pct)` tuples. The
+custom-named one like `warmup_cursor` — is a spec string at
+workload scope. `partitions(<param>)` resolves it to the partition
+list, one `(idx, start_pct, end_pct)` partition per element. The
 scenario tree iterates that list with a standard `for:` clause,
 and the cursor names the iter-var:
 
@@ -649,7 +660,7 @@ params:
 
 scenarios:
   sweep:
-    - for: "p in cursor.partitions"
+    - for: "p in partitions(cursor)"
       phases:
         - ann_query
 
@@ -695,7 +706,7 @@ partition state, whatever it is." If the parameter is
 single-partition (`cursor=0..1%`), `q` narrows directly. A
 multi-partition spec without an enclosing `for:` clause is a
 startup error that names the missing iteration and points the
-author at the `for: "p in cursor.partitions"` + `over p` form —
+author at the `for: "p in partitions(cursor)"` + `over p` form —
 silently running partition 0 would cover a fraction of the
 requested work.
 
@@ -706,8 +717,8 @@ cursor` narrows automatically, without the workload needing a
 
 #### Reified parameter names
 
-Custom-named cursor parameters work the same way. The
-`<param>.partitions` projection wire follows the parameter name:
+Custom-named cursor parameters work the same way;
+`partitions(<param>)` names the parameter:
 
 ```yaml
 params:
@@ -716,10 +727,10 @@ params:
 
 scenarios:
   warmup_then_steady:
-    - for: "wp in warmup_cursor.partitions"
+    - for: "wp in partitions(warmup_cursor)"
       phases:
         - warmup
-    - for: "sp in steady_cursor.partitions"
+    - for: "sp in partitions(steady_cursor)"
       phases:
         - steady
 
@@ -746,9 +757,9 @@ Multiple `for:` clauses can nest; the inner cursor declarations
 name whichever iter-var they want:
 
 ```yaml
-- for: "wp in warmup_cursor.partitions"
+- for: "wp in partitions(warmup_cursor)"
   phases:
-    - for: "sp in steady_cursor.partitions"
+    - for: "sp in partitions(steady_cursor)"
       phases:
         - mixed_phase    # cursor inside names wp OR sp explicitly
 ```
@@ -928,8 +939,7 @@ projection, not a stored field.
 
 **`PartitionList`** — an `Arc`-backed `Vec<Partition>` carried as
 one value, so a whole resolved list can flow on a single wire
-(this is what `partitions(...)` and `<param>.partitions`
-produce, and what a `for:` clause unpacks partition-by-
+(this is what `partitions(...)` produces, and what a `for:` clause unpacks partition-by-
 partition).
 
 All three ride inside the `Value` enum as `Value::Ext` reflected
@@ -940,8 +950,8 @@ enum variants, no sweeping `Value`-match changes.
 
 | Wire / expression                  | Value type                       |
 |------------------------------------|----------------------------------|
-| `<param>.partitions` / `partitions(spec[, extent])` | `PartitionList` |
-| Iter-var `p` in `for: "p in <param>.partitions"` | `Partition` (one per iteration) |
+| `partitions(spec[, extent])`, `partitions(<param>)` | `PartitionList` |
+| Iter-var `p` in `for: "p in partitions(<param>)"` | `Partition` (one per iteration) |
 | `q.cursor` (a cursor wire's partition projection) | `Partition`       |
 | `subdivide(p, n)`                  | `PartitionList`                  |
 
@@ -1068,7 +1078,7 @@ sweep):
 ```yaml
 scenarios:
   hierarchical_sweep:
-    - for: "outer in cursor.partitions"
+    - for: "outer in partitions(cursor)"
       phases:
         - for: "inner in subdivide(outer, 10)"
           phases:
@@ -1146,7 +1156,7 @@ Workload declares:
 ```yaml
 scenarios:
   sweep:
-    - for: "p in cursor.partitions"
+    - for: "p in partitions(cursor)"
       phases:
         - ann_query
 
@@ -1161,7 +1171,7 @@ phases:
         prepared: "SELECT key FROM ... ANN OF {query_vector} LIMIT 10"
 ```
 
-The scenario tree iterates `cursor.partitions` and binds the
+The scenario tree iterates `partitions(cursor)` and binds the
 iter-var `p`. The cursor `q` in `ann_query`'s bindings declares
 `over p` — the explicit name match wires the iteration to the
 cursor. With `cursor=2%,10%,*%` the iteration runs three times;
@@ -1227,10 +1237,11 @@ exceptions)** Multi-partition specs accepted, including the tail
 tokens `*` / `...` / `*/N` / `*/recipe`, the `xN` / `~` entry
 modifiers, `in` windows, and the trailing order keyword.
 `Partition`, `PartitionSpec`, and `PartitionList` Polydat value
-types added; `<param>.partitions` projection and the
-`partitions(spec[, extent])` node exposed as comprehension
-sources. `for: "p in <param>.partitions"`
-comprehension form; phase-local cursors bind via `over p`, with
+types added; the `partitions(spec[, extent])` node exposed as a
+comprehension source. `for: "p in partitions(<param>)"`
+comprehension form (`<param>.partitions` until polydat 0.14.0;
+see the amendment under §"Comprehension syntax for partition
+iteration"); phase-local cursors bind via `over p`, with
 direct multi-partition consumption a startup error. The resolved
 `Partition` rides the cursor's `<name>__cursor` slot for the
 partition stdlib. Stdlib partition functions: `cardinality`,
@@ -1292,7 +1303,7 @@ The comprehension expression accepts the standard SRD 18c `where`
 clause, so partition iteration can be filtered inline:
 
 ```yaml
-- for: "p in cursor.partitions where p.idx > 0"
+- for: "p in partitions(cursor) where p.idx > 0"
   phases:
     - my_phase
 ```

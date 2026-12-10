@@ -729,23 +729,22 @@ fn cursor_partitions_over_cross_cursor() {
 }
 
 // ─────────────────────────────────────────────────────────────────
-// Param-sweep flow — `for: "p in <param>.partitions"`
+// Param-sweep flow — `for: "p in partitions(<param>)"`
 //
-// These exercise the partition PROJECTION WIRE: the workload param
-// (default `sweep_cursor`, overridable on the CLI) is resolved to
-// its spec string and iterated via the `.partitions` sibling wire —
-// NOT a hardcoded `partitions("literal")`. The `cursor=...`-style
-// override threads through `run_scenario`'s `extra_args`, and the
-// test asserts the projected partition list RE-RESOLVES.
-// SRD-71 §"Driving an iteration".
+// These exercise a PARAM-DRIVEN partition list: the workload param
+// (default `sweep_cursor`, overridable on the CLI) is read by name
+// and `partitions` resolves its spec — NOT a hardcoded
+// `partitions("literal")`. The `cursor=...`-style override threads
+// through `run_scenario`'s `extra_args`, and the test asserts the
+// partition list RE-RESOLVES. SRD-71 §"Driving an iteration".
 // ─────────────────────────────────────────────────────────────────
 
 #[test]
 fn cursor_partitions_param_sweep_default() {
-    // `for: "p in sweep_cursor.partitions"` with the workload
+    // `for: "p in partitions(sweep_cursor)"` with the workload
     // default `sweep_cursor="linear:4"` → four equal quarter-
     // partitions against the default extent 100. Exercises the
-    // param projection-wire sweep (NOT a hardcoded literal).
+    // param-driven sweep (NOT a hardcoded literal).
     let (stdout, stderr, ok) = run_scenario("param_sweep", &[]);
     assert!(ok, "scenario failed: {stderr}");
     assert_eq!(
@@ -762,7 +761,7 @@ fn cursor_partitions_param_sweep_default() {
 #[test]
 fn cursor_partitions_param_sweep_cli_override_linear() {
     // `sweep_cursor=linear:2` overrides the workload default → the
-    // same projection wire now yields two half-partitions. Verifies
+    // same sweep now yields two half-partitions. Verifies
     // the CLI param override re-resolves the partition list.
     let (stdout, stderr, ok) = run_scenario("param_sweep", &["sweep_cursor=linear:2"]);
     assert!(ok, "scenario failed: {stderr}");
@@ -775,7 +774,7 @@ fn cursor_partitions_param_sweep_cli_override_linear() {
 #[test]
 fn cursor_partitions_param_sweep_cli_override_pct_list() {
     // `sweep_cursor=2%,10%,*` — a Form-2 percentage delta list driven
-    // through the projection wire. `*` absorbs the remainder, so on
+    // through the param. `*` absorbs the remainder, so on
     // extent 100: [0,2) [2,12) [12,100).
     let (stdout, stderr, ok) = run_scenario("param_sweep", &["sweep_cursor=2%,10%,*"]);
     assert!(ok, "scenario failed: {stderr}");
@@ -792,7 +791,7 @@ fn cursor_partitions_param_sweep_cli_override_pct_list() {
 #[test]
 fn cursor_partitions_param_sweep_cli_override_recipe() {
     // `sweep_cursor=fib:5` — a Form-3 recipe driven through the
-    // projection wire. Fibonacci weights (1,2,3,5,8 → sum 19) against
+    // param. Fibonacci weights (1,2,3,5,8 → sum 19) against
     // extent 100 give the cumulative boundaries 5/16/32/58/100.
     let (stdout, stderr, ok) = run_scenario("param_sweep", &["sweep_cursor=fib:5"]);
     assert!(ok, "scenario failed: {stderr}");
@@ -811,7 +810,7 @@ fn cursor_partitions_param_sweep_cli_override_recipe() {
 #[test]
 fn cursor_partitions_param_sweep_cli_override_single_range() {
     // `sweep_cursor=0..50%` — a Form-1 single sub-range driven
-    // through the projection wire collapses the sweep to one
+    // through the param collapses the sweep to one
     // partition [0,50) on extent 100.
     let (stdout, stderr, ok) = run_scenario("param_sweep", &["sweep_cursor=0..50%"]);
     assert!(ok, "scenario failed: {stderr}");
@@ -823,8 +822,8 @@ fn cursor_partitions_param_sweep_cli_override_single_range() {
 
 #[test]
 fn cursor_partitions_reify_sweep_default() {
-    // Reified custom-named param `warmup_sweep` carries the same
-    // `.partitions` projection surface as the built-in `cursor`.
+    // Reified custom-named param `warmup_sweep` is resolved the same
+    // way as the built-in `cursor`, through `partitions(warmup_sweep)`.
     // Default `warmup_sweep="linear:3"` → three thirds of extent 100.
     let (stdout, stderr, ok) = run_scenario("reify_sweep", &[]);
     assert!(ok, "scenario failed: {stderr}");
@@ -842,7 +841,7 @@ fn cursor_partitions_reify_sweep_default() {
 fn cursor_partitions_reify_sweep_cli_override() {
     // `warmup_sweep=ratios:1,1,2` overrides the reified param →
     // weights 1,1,2 (sum 4) against extent 100 give [0,25) [25,50)
-    // [50,100). Confirms the custom-named param's projection wire
+    // [50,100). Confirms the custom-named param's partition list
     // re-resolves under a CLI override.
     let (stdout, stderr, ok) = run_scenario("reify_sweep", &["warmup_sweep=ratios:1,1,2"]);
     assert!(ok, "scenario failed: {stderr}");
@@ -1351,8 +1350,8 @@ fn cursor_partitions_reject_repeated_tail() {
 
 #[test]
 fn cursor_partitions_reject_param_bad_spec() {
-    // Param-flow rejection (① + ②): the `for:` iterates the
-    // `reject_cursor.partitions` projection wire and the test drives a
+    // Param-flow rejection (① + ②): the `for:` iterates
+    // `partitions(reject_cursor)` and the test drives a
     // bad spec via the CLI `reject_cursor=` override. The diagnostic
     // must still surface cleanly through the param-resolution path —
     // no panic, no type mismatch.

@@ -115,12 +115,12 @@ params:
   # Reified params for the `reified_warmup_steady` scenario.
   warmup_cursor: "0..10%"
   steady_cursor: "10%..100%"
-  # Param-sweep flow (`param_sweep` / `reify_sweep` scenarios). These
-  # surface a sibling `.partitions` projection wire that the scenario
-  # tree iterates. Defaults are VALID multi-partition specs so the
-  # workload stays standalone; a `sweep_cursor=<spec>` override on the
-  # CLI re-resolves the projected partition list. SRD-71 §"Driving an
-  # iteration" / §"Reified parameter names".
+  # Param-sweep flow (`param_sweep` / `reify_sweep` scenarios). The
+  # scenario tree iterates `partitions(<param>)`, the partition list
+  # each spec resolves to. Defaults are VALID multi-partition specs so
+  # the workload stays standalone; a `sweep_cursor=<spec>` override on
+  # the CLI re-resolves the list. SRD-71 §"Driving an iteration" /
+  # §"Reified parameter names".
   sweep_cursor: "linear:4"
   warmup_sweep: "linear:3"
   # Default for the param-flow rejection scenario (`reject_param_bad_spec`).
@@ -923,15 +923,14 @@ scenarios:
       phases: [over_cross_phase]
 
   # ─────────────────────────────────────────────────────────────
-  # Param-sweep flow — `for: "p in <param>.partitions"`
+  # Param-sweep flow — `for: "p in partitions(<param>)"`
   #
   # THE distinguishing feature of these scenarios: the `for:` clause
-  # iterates the PARAM PROJECTION WIRE `<param>.partitions`, NOT a
-  # hardcoded `partitions("literal")`. The workload param (default
-  # `sweep_cursor: "linear:4"`, overridable on the CLI) is resolved
-  # to its spec string and surfaced as a sibling `.partitions` wire
-  # carrying the resolved partition list. The scenario tree iterates
-  # that list; the `emit_sweep` phase projects each partition's
+  # resolves a WORKLOAD PARAM's spec, `partitions(sweep_cursor)`, NOT
+  # a hardcoded `partitions("literal")`. The param (default
+  # `sweep_cursor: "linear:4"`, overridable on the CLI) is read by
+  # name, and `partitions` resolves its spec to the partition list.
+  # The scenario tree iterates that list; the `emit_sweep` phase projects each partition's
   # `idx_of(p)` / `start_of(p)` / `end_of(p)` against the default
   # extent (100). Passing `sweep_cursor=<spec>` re-resolves the
   # projected list — that re-partition is exactly what the CLI-
@@ -944,19 +943,19 @@ scenarios:
   # `sweep_cursor=fib:5` (a recipe), and `sweep_cursor=0..50%` (a
   # single-range), each asserting the re-resolved boundaries.
   param_sweep:
-    - for: "p in sweep_cursor.partitions"
+    - for: "p in partitions(sweep_cursor)"
       phases: [emit_sweep]
 
-  # Reified param-sweep: a CUSTOM-named param (`warmup_sweep`) carries
-  # the same `.partitions` projection surface as the built-in
-  # `cursor`. Distinct from the single-partition `over warmup_cursor`
-  # direct form (`reified_warmup_steady`) — this drives a multi-
-  # partition iteration through the projection wire. Default
+  # Reified param-sweep: a CUSTOM-named param (`warmup_sweep`) is
+  # resolved the same way as the built-in `cursor`. Distinct from the
+  # single-partition `over warmup_cursor` direct form
+  # (`reified_warmup_steady`) — this drives a multi-partition
+  # iteration through `partitions(warmup_sweep)`. Default
   # `warmup_sweep=linear:3` → [0,33) [33,67) [67,100); the override
   # test drives `warmup_sweep=ratios:1,1,2`. SRD-71 §"Reified
   # parameter names".
   reify_sweep:
-    - for: "wp in warmup_sweep.partitions"
+    - for: "wp in partitions(warmup_sweep)"
       phases: [emit_reify_sweep]
 
   # Comprehension SOURCE form: `partitions("<literal>")` used directly
@@ -1229,12 +1228,12 @@ scenarios:
     - for: "p in partitions(\"*/4,...\")"
       phases: [noop_emit]
 
-  # Param-flow rejection (combines ① + ②): the `for:` iterates the
-  # `reject_cursor.partitions` projection wire; the test drives a
-  # bad spec via `reject_cursor=frobnicate:3` on the CLI. The
-  # diagnostic must still surface cleanly through the param path.
+  # Param-flow rejection (combines ① + ②): the `for:` iterates
+  # `partitions(reject_cursor)`; the test drives a bad spec via
+  # `reject_cursor=frobnicate:3` on the CLI. The diagnostic must still
+  # surface cleanly through the param path.
   reject_param_bad_spec:
-    - for: "p in reject_cursor.partitions"
+    - for: "p in partitions(reject_cursor)"
       phases: [noop_emit]
 
 phases:
@@ -1422,7 +1421,7 @@ phases:
 
   emit_sweep:
     # Param-sweep flow: `p` is bound by `for: "p in
-    # sweep_cursor.partitions"`. Projects each partition's index +
+    # partitions(sweep_cursor)"`. Projects each partition's index +
     # ordinal bounds (against the default extent 100) so the test can
     # assert the param-resolved partition list. Distinct `cp/sweep`
     # family so the test scans it independently of the generic
@@ -1440,7 +1439,7 @@ phases:
 
   emit_reify_sweep:
     # Reified param-sweep: `wp` is bound by `for: "wp in
-    # warmup_sweep.partitions"`. Same projection as `emit_sweep` but
+    # partitions(warmup_sweep)"`. Same projection as `emit_sweep` but
     # under a distinct `cp/reify` family, driven by a custom-named
     # param rather than the built-in `cursor`.
     cycles: 1

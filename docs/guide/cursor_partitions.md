@@ -65,7 +65,7 @@ params:
 
 scenarios:
   sweep:
-    - for: "p in cursor.partitions"
+    - for: "p in partitions(cursor)"
       phases: [ann_query]
 
 phases:

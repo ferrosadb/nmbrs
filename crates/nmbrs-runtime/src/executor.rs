@@ -7580,7 +7580,7 @@ fn resolve_over(
             n => Err(format!(
                 "spec resolves to {n} partitions, but this cursor consumes it \
                  directly (no enclosing `for:` iteration). Iterate the list with \
-                 `for: \"p in <param>.partitions\"` and declare the cursor \
+                 `for: \"p in partitions(<param>)\"` and declare the cursor \
                  `over p`, or supply a single-partition spec"
             )),
         }
