@@ -74,7 +74,7 @@ scenarios:
   # CLI flags needed.
   smoke:
     - schema
-    - set: { cursor: "0..1%", main_ms: "5000" }
+    - set: { cursor: "0..1%", main_ms: 5000 }
       phases:
         - rampup
         - main

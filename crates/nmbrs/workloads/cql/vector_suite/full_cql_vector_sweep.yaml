@@ -48,8 +48,7 @@ extends: ./full_cql_vector.yaml
 #     # Pin one variant to test a fix:
 #     nmbrs run workload=cql/vector_suite/full_cql_vector_sweep scenario=idx_sweep \
 #          sm_values=OTHER mnc_values=8 bw_values=50 eh_values=false \
-#          nbo_v_values=1.0 nbo_label_values='"1p0"' \
-#          alf_v_values=1.0 alf_label_values='"1p0"'
+#          nbo_v_values=1.0 alf_v_values=1.0
 #
 #     # Halve the sweep:
 #     nmbrs run workload=... sm_values=OTHER
@@ -64,11 +63,9 @@ extends: ./full_cql_vector.yaml
 #     `OTHER, ADA002` — the comprehension grammar treats them
 #     as opaque string literals when they don't parse as a
 #     number / bool.
-#   - String LABEL axes (nbo_label, alf_label) are passed
-#     pre-quoted because the parallel-iter zip embeds them
-#     inside a `concat(...)` call: the user writes
-#     `'"1p0", "3p0"'` (single-quoted YAML string containing
-#     double-quoted CQL strings).
+#   - The float axes' table-name labels (`1.0` → `1p0`) are
+#     computed from the values, not declared: there is no label
+#     list to keep in step with its value list.
 #
 # Strategy params (`rerank_k_strategy`, `pruning_strategy`) are
 # bound as iter-vars at every cell — workload-param name
@@ -119,24 +116,18 @@ params:
   eh_values:        [false, true]
 #  eh_values:        false
 
-  # `nbo_v` (numeric value) + `nbo_label` (table-name-safe
-  # string) → `neighborhood_overflow` — the alpha-overflow
-  # tolerance used during neighbor selection. The numeric
-  # form flows into CREATE INDEX OPTIONS; the label form
-  # (`1.0 → "1p0"`) goes into the table name (CQL
-  # identifiers can't contain `.`). Parallel-iter pair —
-  # both lists must stay in lockstep length-wise.
+  # `nbo_v` → `neighborhood_overflow` — the alpha-overflow
+  # tolerance used during neighbor selection. The value flows
+  # into CREATE INDEX OPTIONS; its label (`1.0` → `1p0`,
+  # computed in the sweep) goes into the table name, since CQL
+  # identifiers can't contain `.`.
   nbo_v_values:     "1.0, 3.0"
-  nbo_label_values: "1p0, 3p0"
 
-  # `alf_v` (numeric) + `alf_label` (string) → `alpha` —
-  # the alpha pruning factor (RNG-pruning threshold used
-  # during graph construction). Same parallel-iter
-  # value/label split as neighborhood_overflow.
+  # `alf_v` → `alpha` — the alpha pruning factor (RNG-pruning
+  # threshold used during graph construction). Labelled the same
+  # way as neighborhood_overflow.
 #  alf_v_values:     1.0
   alf_v_values:     [1.0, 2.0]
-#  alf_label_values: "1p0"
-  alf_label_values: ["1p0", "2p0"]
 
   # ── query_sweep dimensions (4 axes × {2, 2, 1, 1} = 4 cells) ──
   # Bound at the inner level of `idx_sweep` AND as the only
@@ -348,11 +339,10 @@ scenarios:
         #
         # Short iter-var names (`sm`, `mnc`, `bw`, `eh`, `nbo_v`,
         # `alf_v`) to avoid the unconditional iter-var/workload-
-        # param name-collision rule. Parallel-iter form for the
-        # float-valued knobs zips each value with its label
-        # (`1.0 → "1p0"`) so the table name can use the label
-        # while the workload-param shadow below uses the numeric
-        # value.
+        # param name-collision rule. The six axes are a plain
+        # cartesian: `extrema` needs one, and a cartesian holding
+        # a zip has no index function to order (polydat V4). The
+        # float axes' table-name labels are computed below.
         #
         # source_model values are the canonical UPPERCASE enum
         # spellings from the vendor build's `VectorSourceModel`. Cassandra
@@ -371,8 +361,8 @@ scenarios:
             mnc in mnc_values,
             bw in bw_values,
             eh in eh_values,
-             (nbo_v, nbo_label) in (concat(nbo_v_values), concat(nbo_label_values)),
-             (alf_v, alf_label) in (concat(alf_v_values), concat(alf_label_values))
+            nbo_v in nbo_v_values,
+            alf_v in alf_v_values
           order: extrema/1
           phases:
             # Per-iter case-fold of the source_model value so the
@@ -383,13 +373,15 @@ scenarios:
             # only for this outer iter's activation (its value
             # depends on the iter-var `sm`, so the cascade
             # discriminator declines to bake it into the cached
-            # downstream phase program).
+            # downstream phase program). The float axes get a
+            # table-name-safe label the same way (`1.0` → `1p0`).
             - bindings: |
                 const sm_lc := str_lower(sm)
+                const nbo_label := regex_replace("{nbo_v}", "\\.", "p")
+                const alf_label := regex_replace("{alf_v}", "\\.", "p")
               phases:
                 # Table-name uses the short iter-var names + label
-                # forms for the floats (`1.0 → "1p0"` via the
-                # parallel-iter zip above), plus `sm_lc` from the
+                # forms for the floats, plus `sm_lc`, from the
                 # bindings block above. A single-element source so
                 # the lifecycle phases close over `{table}`. Sits
                 # ABOVE the `set:` so its source interpolation
@@ -406,11 +398,16 @@ scenarios:
                     # value; a string literal would need the explicit
                     # `'"…"'` form. Downstream `{source_model}` bind-points
                     # in the schema phase pick up the shadow at
-                    # op-execution time.
+                    # op-execution time. `enable_hierarchy` is a string
+                    # param (a workload param written `false` is the
+                    # string "false") and `eh` iterates bools, so it is
+                    # set through interpolation, `"{eh}"`, which writes
+                    # the string; polydat refuses a bool bound over a
+                    # string input.
                     - set: { source_model: sm,
                              maximum_node_connections: mnc,
                              construction_beam_width: bw,
-                             enable_hierarchy: eh,
+                             enable_hierarchy: "{eh}",
                              neighborhood_overflow: nbo_v,
                              alpha: alf_v }
                       phases:

@@ -87,7 +87,7 @@ scenarios:
   # domain, with a short main budget.
   smoke:
     - schema
-    - set: { cursor: "0..1%", main_ms: "5000" }
+    - set: { cursor: "0..1%", main_ms: 5000 }
       phases:
         - rampup
         - main
