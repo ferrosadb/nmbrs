@@ -19,10 +19,21 @@ pub const KNOWN_PARAMS: &[&str] = &[
     "application_name",
     "sslmode",
     "results_file",
+    "copy_protocol",
 ];
 
 /// The params among [`KNOWN_PARAMS`] whose values are secrets (SRD-122).
 pub const SECRET_PARAMS: &[&str] = &["password"];
+
+/// How `copy:` ops send `COPY … FROM STDIN` (SRD-124 §3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyProtocol {
+    /// A simple `Query`, as `psql` sends it, on connections of its own.
+    Simple,
+    /// The extended protocol (`Parse`/`Bind`/`Execute`), on the pool's
+    /// connections, as the `tokio-postgres` client sends it.
+    Extended,
+}
 
 /// Pool size when neither `connections` nor a numeric `concurrency` is given.
 const DEFAULT_CONNECTIONS: usize = 1;
@@ -42,6 +53,7 @@ pub struct PgConfig {
     pub application_name: String,
     /// Where every executed op's outcome is appended as one JSON line, when set.
     pub results_file: Option<String>,
+    pub copy_protocol: CopyProtocol,
 }
 
 impl PgConfig {
@@ -60,6 +72,7 @@ impl PgConfig {
     /// | `application_name` | `nmbrs` | |
     /// | `sslmode` | `disable` | only `disable`: the adapter speaks plain TCP |
     /// | `results_file` | none | JSON-lines outcome record, see the crate docs |
+    /// | `copy_protocol` | `simple` | `simple` or `extended`: how `copy:` ops send `COPY` |
     pub fn from_params(params: &HashMap<String, String>) -> Result<Self, String> {
         let given = |name: &str| {
             params
@@ -123,6 +136,15 @@ impl PgConfig {
                 ));
             }
         }
+        let copy_protocol = match given("copy_protocol") {
+            None | Some("simple") => CopyProtocol::Simple,
+            Some("extended") => CopyProtocol::Extended,
+            Some(other) => {
+                return Err(format!(
+                    "pg: invalid copy_protocol '{other}': expected simple or extended"
+                ));
+            }
+        };
         Ok(Self {
             host,
             port,
@@ -134,6 +156,7 @@ impl PgConfig {
             request_timeout_ms,
             application_name: given("application_name").unwrap_or("nmbrs").to_string(),
             results_file: given("results_file").map(str::to_string),
+            copy_protocol,
         })
     }
 
@@ -164,6 +187,7 @@ impl PgConfig {
                 "results_file",
                 self.results_file.clone().unwrap_or_default(),
             )
+            .with("copy_protocol", format!("{:?}", self.copy_protocol))
     }
 }
 
@@ -210,6 +234,9 @@ mod tests {
         assert_eq!(cfg.dbname, "postgres");
         assert_eq!(cfg.connections, 1);
         assert_eq!(cfg.request_timeout_ms, None);
+        assert_eq!(cfg.copy_protocol, CopyProtocol::Simple);
+        let cfg = PgConfig::from_params(&params(&[("copy_protocol", "extended")])).unwrap();
+        assert_eq!(cfg.copy_protocol, CopyProtocol::Extended);
     }
 
     #[test]
@@ -232,6 +259,7 @@ mod tests {
             ("sslmode", "require", "sslmode"),
             ("host", "a,b", "host"),
             ("request_timeout", "soon", "request_timeout"),
+            ("copy_protocol", "binary", "copy_protocol"),
         ] {
             let err = PgConfig::from_params(&params(&[(k, v)])).unwrap_err();
             assert!(err.contains(needle), "{k}={v}: {err}");

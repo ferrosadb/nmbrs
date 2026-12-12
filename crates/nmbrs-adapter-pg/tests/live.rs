@@ -170,6 +170,34 @@ async fn live_copy_loads_rows_that_prepared_and_simple_read_back() {
     simple(&a, "DROP TABLE nmbrs_pg_live").await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs a PostgreSQL server: set NMBRS_PG_TEST_PORT (SRD-124 §7)"]
+async fn live_copy_through_the_extended_protocol_loads_rows() {
+    let a = adapter(&[("copy_protocol", "extended")]).await;
+    simple(&a, "DROP TABLE IF EXISTS nmbrs_pg_xcopy").await;
+    simple(
+        &a,
+        "CREATE TABLE nmbrs_pg_xcopy (id bigint PRIMARY KEY, name text, score double precision)",
+    )
+    .await;
+    let mut copy = op(
+        "load",
+        &[(
+            "copy",
+            "COPY nmbrs_pg_xcopy (id, name, score) FROM STDIN".into(),
+        )],
+    );
+    copy.params.insert("batch".into(), 10.into());
+    let d = a.map_op(&copy, kernel()).await.expect("copy maps");
+    for (cycle, len) in [(0, 10), (10, 5)] {
+        let r = run(&*d, cycle, len).await.expect("copy runs");
+        assert_eq!(body(&r).affected, len as u64);
+    }
+    let r = simple(&a, "SELECT count(*) FROM nmbrs_pg_xcopy").await;
+    assert_eq!(body(&r).rows, vec![vec![serde_json::json!("15")]]);
+    simple(&a, "DROP TABLE nmbrs_pg_xcopy").await;
+}
+
 /// Per-cycle strings for a timestamp and a numeric parameter: at row 0,
 /// 2024-02-29 01:02:03.5 UTC in ISO 8601 and `12`.
 const TYPES_PROGRAM: &str = "input row: u64\n\

@@ -19,11 +19,12 @@ protocol (version 3). It is in the default `nmbrs` binary.
 - the simple-query protocol, which returns every cell as the server's
   text and runs statements that cannot be prepared.
 
-`tokio-postgres` sends `COPY` through the extended protocol, preparing
-it first, and a server may prepare only queries and DML. `copy:` ops
-therefore use connections of their own, speaking the simple-query
-protocol as `psql` does, built on `postgres-protocol` (the message codec
-and authentication `tokio-postgres` itself uses); see §3.3.
+`copy:` ops send `COPY` as a simple `Query` by default, as `psql` and
+most bulk loaders do, on connections of their own built on
+`postgres-protocol` (the message codec and authentication
+`tokio-postgres` itself uses). `copy_protocol=extended` sends it
+through the extended protocol on the pool's connections instead, as
+the `tokio-postgres` client does; see §3.3.
 
 Authentication: trust, cleartext password, MD5 and SCRAM-SHA-256
 (without channel binding, as the connection has no TLS).
@@ -61,6 +62,7 @@ params:
 | `application_name` | `nmbrs` | |
 | `sslmode` | `disable` | any other value is refused |
 | `results_file` | none | §6 |
+| `copy_protocol` | `simple` | `simple` or `extended`; §3.3 |
 
 A PostgreSQL connection runs one statement at a time, so the adapter
 opens `connections` of them when it is created and an op borrows one
@@ -176,11 +178,18 @@ load:
     batch: 1000
 ```
 
-One invocation sends `batch` rows (default 1000) in one `COPY`,
-through the simple-query protocol: `Query("COPY …")`, the server's
+One invocation sends `batch` rows (default 1000) in one `COPY`.
+
+With `copy_protocol=simple` (the default) it goes through the
+simple-query protocol: `Query("COPY …")`, the server's
 `CopyInResponse`, the rows as `CopyData`, `CopyDone`, then
 `CommandComplete("COPY n")`. These connections are opened when first
-needed, at most `connections` of them, apart from the pool of §2. Its
+needed, at most `connections` of them, apart from the pool of §2.
+
+With `copy_protocol=extended` the statement is prepared and executed
+(`Parse`/`Bind`/`Execute`) on a connection of the pool, and the rows
+stream as `CopyData`. A server that prepares only queries and DML
+refuses it. Its
 `rows_per_op` is `batch` (SRD-22 cover-once), and it reads each row by
 moving its own cursor and pulling the column wires, as a CQL batch does
 (SRD-68). A batched op that binds a value its phase supplies one cycle

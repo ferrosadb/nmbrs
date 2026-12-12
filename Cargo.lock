@@ -3178,6 +3178,7 @@ version = "0.8.0"
 dependencies = [
  "bytes",
  "fallible-iterator 0.2.0",
+ "futures-util",
  "inventory",
  "nmbrs-runtime",
  "nmbrs-workload",

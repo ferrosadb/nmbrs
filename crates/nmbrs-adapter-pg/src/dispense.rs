@@ -422,11 +422,42 @@ fn prepared_body(
 /// each read by moving the op's cursor and pulling the column wires.
 pub struct CopyDispenser {
     pub common: OpCommon,
-    pub pool: Arc<WirePool>,
+    pub route: CopyRoute,
     pub statement: String,
     pub columns: Vec<String>,
     pub batch: usize,
     pub rows_total: AtomicU64,
+}
+
+/// Where a `copy:` op sends its `COPY` (the `copy_protocol` param).
+pub enum CopyRoute {
+    /// A simple `Query` on connections of its own, as `psql` sends it.
+    Simple(Arc<WirePool>),
+    /// The extended protocol on the pool's connections.
+    Extended(Arc<Pool>),
+}
+
+/// Send `data` to `statement` through the extended protocol
+/// (`tokio-postgres` prepares the `COPY`, then streams `CopyData`).
+async fn copy_extended(
+    lease: &mut Lease,
+    statement: &str,
+    data: &[u8],
+) -> Result<u64, ExecutionError> {
+    use futures_util::SinkExt as _;
+    let sink = lease
+        .client
+        .copy_in::<_, bytes::Bytes>(statement)
+        .await
+        .map_err(|e| pg_error(&e, statement))?;
+    futures_util::pin_mut!(sink);
+    sink.send(bytes::Bytes::copy_from_slice(data))
+        .await
+        .map_err(|e| pg_error(&e, statement))?;
+    sink.as_mut()
+        .finish()
+        .await
+        .map_err(|e| pg_error(&e, statement))
 }
 
 async fn wire_lease(
@@ -466,34 +497,57 @@ impl OpDispenser for CopyDispenser {
             }
             let data = &data;
             let statement = self.statement.as_str();
-            let outcome = self
-                .common
-                .run(
-                    cycle,
-                    || wire_lease(&self.pool, statement),
-                    |mut lease| async move {
-                        let written = lease
-                            .copy_in(statement, data)
-                            .await
-                            .map_err(|e| wire_error(&e, statement))?;
-                        if written != total as u64 {
-                            return Err(op_error(
-                                "CopyCount",
-                                format!(
-                                    "op '{}': sent {total} rows, the server reports {written} \
-                                     copied\n  statement: {statement}",
-                                    self.common.op
-                                ),
-                                false,
-                            ));
-                        }
-                        Ok(PgResultBody {
-                            affected: written,
-                            ..PgResultBody::default()
-                        })
-                    },
-                )
-                .await?;
+            let check = |written: u64| -> Result<PgResultBody, ExecutionError> {
+                if written != total as u64 {
+                    return Err(op_error(
+                        "CopyCount",
+                        format!(
+                            "op '{}': sent {total} rows, the server reports {written} \
+                             copied\n  statement: {statement}",
+                            self.common.op
+                        ),
+                        false,
+                    ));
+                }
+                Ok(PgResultBody {
+                    affected: written,
+                    ..PgResultBody::default()
+                })
+            };
+            let outcome = match &self.route {
+                CopyRoute::Simple(pool) => {
+                    self.common
+                        .run(
+                            cycle,
+                            || wire_lease(pool, statement),
+                            |mut lease| async move {
+                                let written = lease
+                                    .copy_in(statement, data)
+                                    .await
+                                    .map_err(|e| wire_error(&e, statement))?;
+                                check(written)
+                            },
+                        )
+                        .await?
+                }
+                CopyRoute::Extended(pool) => {
+                    self.common
+                        .run(
+                            cycle,
+                            || lease(pool),
+                            |mut lease| async move {
+                                let written = copy_extended(&mut lease, statement, data).await;
+                                // A server error ends the COPY; the
+                                // connection is at ReadyForQuery again.
+                                if !matches!(&written, Err(ExecutionError::Adapter(_))) {
+                                    lease.completed();
+                                }
+                                check(written?)
+                            },
+                        )
+                        .await?
+                }
+            };
             self.rows_total.fetch_add(total as u64, Ordering::Relaxed);
             Ok(outcome)
         })

@@ -38,7 +38,7 @@ use nmbrs_workload::model::ParsedOp;
 pub use config::PgConfig;
 pub use result::PgResultBody;
 
-use dispense::{CopyDispenser, OpCommon, PreparedDispenser, SimpleDispenser};
+use dispense::{CopyDispenser, CopyRoute, OpCommon, PreparedDispenser, SimpleDispenser};
 
 /// The op fields that carry a statement, and the mode each selects.
 const STATEMENT_FIELDS: &[&str] = &["simple", "raw", "prepared", "stmt", "copy"];
@@ -210,7 +210,10 @@ impl PgAdapter {
         };
         Ok(Box::new(CopyDispenser {
             common: self.common(template)?,
-            pool: Arc::clone(&self.copy_pool),
+            route: match self.config.copy_protocol {
+                config::CopyProtocol::Simple => CopyRoute::Simple(Arc::clone(&self.copy_pool)),
+                config::CopyProtocol::Extended => CopyRoute::Extended(Arc::clone(&self.pool)),
+            },
             statement: marked.text,
             columns,
             batch,
