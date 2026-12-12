@@ -15,6 +15,10 @@
 //!   cycle with the server's own message.
 //!
 //! `Value::None` binds SQL `NULL` (SRD-74).
+//!
+//! A `vector` parameter (the pgvector extension type, which has no fixed
+//! OID and is matched by name) takes a `vec_f32` / `vec_f64` wire, sent as
+//! the extension's text form `[1,2.5,3]`, or a string already in that form.
 
 use bytes::{BufMut, BytesMut};
 use polydat::ast::{PortType, Value};
@@ -62,6 +66,7 @@ impl ToSql for BoundValue<'_> {
                 Value::Bytes(bytes) => out.put_slice(bytes),
                 other => return Err(mismatch(other, "bytea").into()),
             },
+            _ if ty.name() == "vector" => out.put_slice(vector_text(value)?.as_bytes()),
             // Text types, and every type sent as text (see `encode_format`).
             _ => out.put_slice(value.to_display_string().as_bytes()),
         }
@@ -149,6 +154,32 @@ pub fn bind_bool(value: &Value) -> Result<bool, String> {
     }
 }
 
+/// The pgvector text form of `value`: `[a,b,c]` with each element in
+/// its shortest round-trip decimal. A string is sent as written; a
+/// non-finite element is refused, as the server would refuse it.
+pub fn vector_text(value: &Value) -> Result<String, String> {
+    fn join<T: Copy + std::fmt::Display>(xs: &[T], finite: impl Fn(T) -> bool) -> Result<String, String> {
+        let mut out = String::from("[");
+        for (i, x) in xs.iter().enumerate() {
+            if !finite(*x) {
+                return Err(format!("vector element {i} is {x}; a vector holds finite numbers"));
+            }
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&x.to_string());
+        }
+        out.push(']');
+        Ok(out)
+    }
+    match value {
+        Value::VecF32(v) => join(v, f32::is_finite),
+        Value::VecF64(v) => join(v, f64::is_finite),
+        Value::Str(s) => Ok(s.to_string()),
+        other => Err(mismatch(other, "vector")),
+    }
+}
+
 fn mismatch(value: &Value, sql_type: &str) -> String {
     format!(
         "cannot bind {} {} to a {sql_type} parameter",
@@ -209,6 +240,17 @@ mod tests {
         assert!(bind_f32(&Value::F64(1e300)).unwrap_err().contains("real"));
         assert_eq!(bind_bool(&s("false")), Ok(false));
         assert!(bind_bool(&Value::U64(1)).is_err());
+    }
+
+    #[test]
+    fn vectors_bind_as_pgvector_text() {
+        let vt = Type::new("vector".into(), 99_999, tokio_postgres::types::Kind::Simple, "public".into());
+        let v = Value::VecF32(polydat::ast::SliceArc::from_vec(vec![1.0f32, 2.5, -0.125]));
+        assert_eq!(encode(&v, &vt).unwrap(), (b"[1,2.5,-0.125]".to_vec(), true));
+        assert_eq!(encode(&s("[1,2]"), &vt).unwrap().0, b"[1,2]".to_vec());
+        let bad = Value::VecF64(polydat::ast::SliceArc::from_vec(vec![1.0, f64::NAN]));
+        assert!(encode(&bad, &vt).unwrap_err().contains("finite"));
+        assert!(encode(&Value::Bool(true), &vt).unwrap_err().contains("vector"));
     }
 
     #[test]

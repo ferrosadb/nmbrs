@@ -2716,6 +2716,35 @@ impl Activity {
                                 );
                                 false
                             }
+                            crate::wrappers::record::NAME => {
+                                // Record wrapper: the trigger fired, so the
+                                // op names a non-empty file. A file that
+                                // cannot be opened stops the activity.
+                                let path = crate::wrappers::record::path_of(&template.params)
+                                    .expect("record_file trigger implies a path");
+                                let fields =
+                                    serde_json::to_value(&template.op).unwrap_or_else(|e| {
+                                        serde_json::json!({ "unserializable": e.to_string() })
+                                    });
+                                match crate::wrappers::RecordDispenser::wrap(
+                                    current.clone(),
+                                    template.name.clone(),
+                                    fields,
+                                    &path,
+                                ) {
+                                    Ok(w) => {
+                                        current = w;
+                                        false
+                                    }
+                                    Err(e) => {
+                                        crate::diag!(
+                                            crate::observer::LogLevel::Error,
+                                            "error: {e}"
+                                        );
+                                        true
+                                    }
+                                }
+                            }
                             crate::wrappers::errors::NAME => {
                                 // SRD-82 Part 3b — hand-placed OUTERMOST after
                                 // this loop (mirrors the hand-placed innermost

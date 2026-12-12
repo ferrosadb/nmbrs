@@ -3113,6 +3113,7 @@ name = "nmbrs-adapter-cql"
 version = "0.8.0"
 dependencies = [
  "cassandra-cpp-sys",
+ "futures-util",
  "half",
  "inventory",
  "nmbrs-cassandra-cpp",

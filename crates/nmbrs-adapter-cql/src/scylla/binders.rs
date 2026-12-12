@@ -37,6 +37,8 @@ pub(super) enum NmbrsCell<'a> {
     CqlRef(&'a CqlValue),
     /// No value.
     Null,
+    /// Not set: the column is left as it is (CQL protocol v4+ UNSET).
+    Unset,
     F32Slice(&'a [f32]),
     I32Slice(&'a [i32]),
 }
@@ -51,6 +53,7 @@ impl<'a> SerializeValue for NmbrsCell<'a> {
             NmbrsCell::Cql(c) => <CqlValue as SerializeValue>::serialize(c, typ, writer),
             NmbrsCell::CqlRef(c) => <CqlValue as SerializeValue>::serialize(c, typ, writer),
             NmbrsCell::Null => Ok(writer.set_null()),
+            NmbrsCell::Unset => Ok(writer.set_unset()),
             NmbrsCell::F32Slice(s) => <[f32] as SerializeValue>::serialize(*s, typ, writer),
             NmbrsCell::I32Slice(s) => <[i32] as SerializeValue>::serialize(*s, typ, writer),
         }

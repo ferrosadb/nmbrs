@@ -12,6 +12,12 @@
 //! - `ok_status` — expected status codes (default: 200-299)
 //! - `rows_at` — JSON pointer to the array of result rows
 //!   (`/results/bindings`); the op's result is that array
+//! - `auth` — `basic` (default) or `none`: whether this op sends the
+//!   adapter's Basic credentials
+//!
+//! Adapter params `username` with `password` or `password_file` give
+//! HTTP Basic credentials, sent with every request unless an op says
+//! `auth: none`. `password` is a secret param (SRD-122).
 //!
 //! Example workload:
 //! ```yaml
@@ -48,6 +54,58 @@ pub struct HttpConfig {
     pub connect_timeout_ms: Option<u64>,
     /// Whether to follow redirects.
     pub follow_redirects: bool,
+    /// HTTP Basic credentials sent with every request unless the op says
+    /// `auth: none`: `username` plus `password` or `password_file`.
+    pub basic_auth: Option<BasicAuth>,
+}
+
+/// Basic-auth credentials. `Debug` never prints the password.
+#[derive(Clone)]
+pub struct BasicAuth {
+    pub username: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for BasicAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BasicAuth")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+/// The credentials part of the shared-resource key: the username and a
+/// hash of the password, so phases with different credentials never
+/// share a client and the key never holds the password.
+fn auth_key(auth: Option<&BasicAuth>) -> String {
+    use std::hash::{Hash, Hasher};
+    match auth {
+        None => String::new(),
+        Some(a) => {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            a.password.hash(&mut h);
+            format!("{}:{:016x}", a.username, h.finish())
+        }
+    }
+}
+
+/// `username` with `password` / `password_file`: Basic credentials. A
+/// password without a username is refused, as the other adapters do.
+fn basic_auth_from_params(
+    params: &std::collections::HashMap<String, String>,
+) -> Result<Option<BasicAuth>, String> {
+    let password = nmbrs_runtime::secret_params::password_from_params("http", params)?;
+    let username = params.get("username").filter(|v| !v.is_empty()).cloned();
+    match (username, password) {
+        (Some(username), Some(password)) => Ok(Some(BasicAuth { username, password })),
+        (Some(username), None) => Ok(Some(BasicAuth {
+            username,
+            password: String::new(),
+        })),
+        (None, Some(_)) => Err("http: a password was given without `username`".into()),
+        (None, None) => Ok(None),
+    }
 }
 
 impl Default for HttpConfig {
@@ -57,6 +115,7 @@ impl Default for HttpConfig {
             timeout_ms: 30_000,
             connect_timeout_ms: None,
             follow_redirects: true,
+            basic_auth: None,
         }
     }
 }
@@ -83,6 +142,7 @@ impl HttpConfig {
             // fail-fast without touching the CQL connect budget.
             connect_timeout_ms: None,
             follow_redirects: true,
+            basic_auth: basic_auth_from_params(params)?,
         })
     }
 }
@@ -324,6 +384,7 @@ impl DriverAdapter for HttpAdapter {
             "expect_body",
             "ok_status",
             "rows_at",
+            "auth",
         ])
     }
 
@@ -493,8 +554,23 @@ impl DriverAdapter for HttpAdapter {
                 }
             };
 
+            // `auth: none` sends this op without the adapter's Basic
+            // credentials (an unauthenticated probe); `basic` (the
+            // default) sends them when the adapter has them.
+            let basic_auth = match template.op.get("auth").and_then(|v| v.as_str()) {
+                None | Some("basic") => self.config.basic_auth.clone(),
+                Some("none") => None,
+                Some(other) => {
+                    return Err(format!(
+                        "op '{}': auth '{other}' is neither `basic` nor `none`",
+                        template.name
+                    ));
+                }
+            };
+
             Ok(Box::new(HttpDispenser {
                 client,
+                basic_auth,
                 base_url: self.base_url.clone(),
                 method,
                 content_type,
@@ -515,6 +591,9 @@ impl DriverAdapter for HttpAdapter {
 /// at init time; resolves URI and body from wires per-cycle.
 struct HttpDispenser {
     client: reqwest::Client,
+    /// Credentials for this op, `None` for `auth: none` or an adapter
+    /// without them.
+    basic_auth: Option<BasicAuth>,
     base_url: Option<String>,
     method: String,
     content_type: String,
@@ -691,6 +770,9 @@ impl OpDispenser for HttpDispenser {
             };
 
             builder = builder.header("Content-Type", &self.content_type);
+            if let Some(a) = &self.basic_auth {
+                builder = builder.basic_auth(&a.username, Some(&a.password));
+            }
 
             for (name, value) in &extra_headers {
                 builder = builder.header(name.as_str(), value.as_str());
@@ -995,6 +1077,108 @@ mod tests {
         port
     }
 
+    /// A server that answers every request with the Authorization
+    /// header it received (or `-`) as a JSON string body.
+    async fn spawn_auth_echo() -> u16 {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind 127.0.0.1:0");
+        let port = listener.local_addr().expect("local_addr").port();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.expect("read request");
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let auth = req
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .starts_with("authorization:")
+                                .then(|| l["authorization:".len()..].trim().to_string())
+                        })
+                        .unwrap_or_else(|| "-".into());
+                    let body = serde_json::to_string(&auth).expect("json string");
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    sock.write_all(resp.as_bytes()).await.expect("write response");
+                });
+            }
+        });
+        port
+    }
+
+    async fn run_once(adapter: &HttpAdapter, template: &ParsedOp) -> serde_json::Value {
+        let dispenser = adapter
+            .map_op(template, test_kernel())
+            .await
+            .expect("map_op");
+        let mut k =
+            polydat::dsl::compile::compile_polydat_interpreter("input cycle: u64\n").unwrap();
+        let cw = nmbrs_runtime::wires::CycleWires::new(&mut k);
+        let pulls = nmbrs_runtime::fixture::ResolvedPulls::empty();
+        let empty = nmbrs_runtime::adapter::ResolvedFields::new(Vec::new(), Vec::new());
+        let ctx = nmbrs_runtime::adapter::ExecCtx::with_wires(&empty, &pulls, &cw);
+        let r = dispenser.execute(0, &ctx).await.expect("request succeeds");
+        r.body.expect("a body").to_json()
+    }
+
+    #[test]
+    fn basic_auth_params() {
+        let dir = std::env::temp_dir().join(format!("nmbrs-http-auth-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let pw = dir.join("pw");
+        std::fs::write(&pw, "s3cret\n").expect("write pw");
+        let cfg = HttpConfig::from_params(&params(&[
+            ("username", "admin"),
+            ("password_file", pw.to_str().unwrap()),
+        ]))
+        .expect("username + password_file");
+        let a = cfg.basic_auth.expect("credentials");
+        assert_eq!((a.username.as_str(), a.password.as_str()), ("admin", "s3cret"));
+        assert!(!format!("{a:?}").contains("s3cret"), "Debug must not print the password");
+        let err = HttpConfig::from_params(&params(&[("password", "x")]))
+            .err()
+            .expect("password without username is refused");
+        assert!(err.contains("username"), "{err}");
+        assert!(HttpConfig::from_params(&params(&[])).unwrap().basic_auth.is_none());
+        std::fs::remove_dir_all(&dir).expect("clean up");
+    }
+
+    #[tokio::test]
+    async fn basic_auth_is_sent_unless_the_op_says_none() {
+        let port = spawn_auth_echo().await;
+        let mut cfg = HttpConfig::default();
+        cfg.basic_auth = Some(BasicAuth {
+            username: "admin".into(),
+            password: "pw".into(),
+        });
+        let adapter = HttpAdapter::with_config(cfg);
+        let url = format!("http://127.0.0.1:{port}/");
+        let with = run_once(&adapter, &http_op("GET", &url, None, None)).await;
+        // base64("admin:pw")
+        assert_eq!(with, serde_json::json!("Basic YWRtaW46cHc="));
+        let mut anon = http_op("GET", &url, None, None);
+        anon.op.insert("auth".into(), serde_json::json!("none"));
+        assert_eq!(run_once(&adapter, &anon).await, serde_json::json!("-"));
+        let mut bad = http_op("GET", &url, None, None);
+        bad.op.insert("auth".into(), serde_json::json!("bearer"));
+        assert!(adapter.map_op(&bad, test_kernel()).await.is_err());
+    }
+
+    #[test]
+    fn auth_key_separates_credentials_without_holding_them() {
+        let a = BasicAuth { username: "u".into(), password: "p1".into() };
+        let b = BasicAuth { username: "u".into(), password: "p2".into() };
+        assert_ne!(auth_key(Some(&a)), auth_key(Some(&b)));
+        assert!(!auth_key(Some(&a)).contains("p1"));
+        assert_eq!(auth_key(None), "");
+    }
+
     fn test_kernel() -> std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel> {
         std::sync::Arc::new(
             polydat::dsl::compile::compile_polydat_interpreter("input cycle: u64\n").unwrap(),
@@ -1197,8 +1381,8 @@ mod tests {
 inventory::submit! {
     nmbrs_runtime::adapter::AdapterRegistration {
         name: "http",
-        known_params: || &["base_url", "host", "timeout"],
-        secret_params: || &[],
+        known_params: || &["base_url", "host", "timeout", "username", "password", "password_file"],
+        secret_params: || &["password"],
         display_preference: |_params| nmbrs_runtime::adapter::DisplayPreference::Auto,
         supported_controls: || &[],
         create: |params| Box::pin(async move {
@@ -1228,7 +1412,8 @@ inventory::submit! {
             let cfg = HttpConfig::from_params(params)?;
             Ok(nmbrs_runtime::resource_pool::ResourceKey::new("http")
                 .with("base_url", cfg.base_url.unwrap_or_default())
-                .with("timeout_ms", cfg.timeout_ms.to_string()))
+                .with("timeout_ms", cfg.timeout_ms.to_string())
+                .with("auth", auth_key(cfg.basic_auth.as_ref())))
         },
     }
 }

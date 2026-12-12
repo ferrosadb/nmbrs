@@ -20,6 +20,7 @@
 //! | `date` | string `YYYY-MM-DD`; `infinity` / `-infinity` |
 //! | `timestamp` | string `YYYY-MM-DD HH:MM:SS[.ffffff]` |
 //! | `timestamptz` | the same with `+00` |
+//! | `vector` (pgvector) | array of numbers |
 //!
 //! The simple-query protocol returns text, which needs none of this:
 //! each cell is the server's own text (see the crate docs).
@@ -79,8 +80,26 @@ fn decode(ty: &Type, raw: &[u8]) -> Result<J, BoxError> {
                 format!("{ts}+00")
             })
         }
+        _ if ty.name() == "vector" => vector(raw)?,
         _ => serde_json::json!({ "type": ty.name(), "hex": hex(raw) }),
     })
+}
+
+/// pgvector's binary form: `dim: u16`, an unused `u16`, then `dim`
+/// big-endian `f32`s.
+fn vector(raw: &[u8]) -> Result<J, BoxError> {
+    let (head, body) = raw
+        .split_at_checked(4)
+        .ok_or_else(|| format!("vector: {} bytes is shorter than its header", raw.len()))?;
+    let dim = usize::from(u16::from_be_bytes([head[0], head[1]]));
+    if body.len() != dim * 4 {
+        return Err(format!("vector: dim {dim} needs {} bytes, got {}", dim * 4, body.len()).into());
+    }
+    Ok(J::Array(
+        body.chunks_exact(4)
+            .map(|c| float(f64::from(f32::from_be_bytes([c[0], c[1], c[2], c[3]]))))
+            .collect(),
+    ))
 }
 
 /// The cell's bytes as an array of exactly `N`, or an error naming the type.
@@ -291,6 +310,17 @@ mod tests {
             "2000-01-02 01:02:03.5"
         );
         assert_eq!(timestamp(i64::MAX), "infinity");
+    }
+
+    #[test]
+    fn vectors_decode_to_number_arrays() {
+        let vt = Type::new("vector".into(), 99_999, tokio_postgres::types::Kind::Simple, "public".into());
+        let mut raw = vec![0, 2, 0, 0];
+        raw.extend_from_slice(&1.5f32.to_be_bytes());
+        raw.extend_from_slice(&(-2.0f32).to_be_bytes());
+        assert_eq!(decode(&vt, &raw).unwrap(), serde_json::json!([1.5, -2.0]));
+        assert!(decode(&vt, &raw[..6]).is_err(), "a short body is an error");
+        assert!(decode(&vt, &[0, 1]).is_err(), "a short header is an error");
     }
 
     #[test]

@@ -137,6 +137,7 @@ copy on first use with those types.
 | `double precision` | `F64` | binary |
 | `text`, `varchar`, `char`, `name`, `unknown` | `Str` (fusion allowed) | binary |
 | `bytea` | `Bytes` | binary |
+| `vector` (pgvector, matched by name) | `Str` (fusion allowed) | text `[a,b,c]` from a `vec_f32` / `vec_f64` wire, or a string as written |
 | any other type | `Str` (fusion allowed) | text, parsed by the server |
 
 A `{name:*}` or `{name:<type>}` assertion overrides the server's type
@@ -169,6 +170,7 @@ column type:
 | `uuid` | string |
 | `date` | `"YYYY-MM-DD"` |
 | `timestamp`, `timestamptz` | `"YYYY-MM-DD HH:MM:SS[.ffffff]"`, `+00` for `timestamptz` |
+| `vector` (pgvector) | array of numbers |
 | any other | `{"type": <name>, "hex": <bytes>}` |
 
 ### 3.3 Copy
