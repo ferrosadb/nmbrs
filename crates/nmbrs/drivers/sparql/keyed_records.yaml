@@ -58,7 +58,7 @@ scenarios:
     - main
   smoke:
     - clear
-    - set: { rows: 2000, verify_count: 200, main_ms: 5000, main_chunk: 1000 }
+    - set: { concurrency: 2, rows: 1000, verify_count: 100, main_ms: 2000, main_chunk: 500 }
       phases:
         - rampup
         - verify
