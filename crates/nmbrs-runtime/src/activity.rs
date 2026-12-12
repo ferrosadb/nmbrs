@@ -2717,11 +2717,19 @@ impl Activity {
                                 false
                             }
                             crate::wrappers::record::NAME => {
-                                // Record wrapper: the trigger fired, so the
-                                // op names a non-empty file. A file that
-                                // cannot be opened stops the activity.
-                                let path = crate::wrappers::record::path_of(&template.params)
-                                    .expect("record_file trigger implies a path");
+                                // Record wrapper: the op carries the field. An
+                                // empty value records nothing (the declared
+                                // default); a file that cannot be opened
+                                // stops the activity.
+                                let Some(path) = crate::wrappers::record::path_of(&template.params)
+                                else {
+                                    crate::diag!(
+                                        crate::observer::LogLevel::Debug,
+                                        "op '{}': record_file is empty; not recording",
+                                        template.name
+                                    );
+                                    continue;
+                                };
                                 let fields =
                                     serde_json::to_value(&template.op).unwrap_or_else(|e| {
                                         serde_json::json!({ "unserializable": e.to_string() })

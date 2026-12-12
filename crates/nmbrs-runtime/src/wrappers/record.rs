@@ -48,8 +48,12 @@ pub fn path_of(params: &HashMap<String, serde_json::Value>) -> Option<String> {
         .map(String::from)
 }
 
+/// Trigger: the op carries a `record_file` field at all. An empty value
+/// (a workload's default) still selects the wrapper, which then installs
+/// nothing; otherwise field ownership would reject every op of a workload
+/// that declares `record_file: ""` and is run without one.
 fn triggers(s: WrapperSubject) -> bool {
-    s.op().is_some_and(|t| path_of(&t.params).is_some())
+    s.op().is_some_and(|t| t.params.contains_key(FIELD))
 }
 
 fn describe_assignment(s: WrapperSubject) -> Option<String> {
