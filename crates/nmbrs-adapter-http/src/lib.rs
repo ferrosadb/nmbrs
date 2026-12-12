@@ -61,13 +61,19 @@ impl Default for HttpConfig {
 
 impl HttpConfig {
     /// Construct a config from CLI/workload params.
-    pub fn from_params(params: &std::collections::HashMap<String, String>) -> Self {
-        Self {
+    ///
+    /// `timeout` is whole milliseconds (`5000`) or a duration with a
+    /// unit (`5s`, `250ms`). Any other value is an error: falling back
+    /// to the default would run the whole workload on a timeout nobody
+    /// chose.
+    pub fn from_params(params: &std::collections::HashMap<String, String>) -> Result<Self, String> {
+        let timeout_ms = match params.get("timeout") {
+            Some(s) => parse_timeout_param(s)?,
+            None => 30_000,
+        };
+        Ok(Self {
             base_url: params.get("base_url").or(params.get("host")).cloned(),
-            timeout_ms: params
-                .get("timeout")
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(30_000),
+            timeout_ms,
             // No client-wide `connect_timeout` from workload params: that
             // name is already the CQL cluster-connect timeout at the workload
             // root, and one value can't be both. HTTP takes `connect_timeout`
@@ -75,8 +81,24 @@ impl HttpConfig {
             // fail-fast without touching the CQL connect budget.
             connect_timeout_ms: None,
             follow_redirects: true,
-        }
+        })
     }
+}
+
+/// The `timeout` param: a bare integer is milliseconds (the adapter's
+/// long-standing reading); a value with a unit goes through the shared
+/// duration parser.
+fn parse_timeout_param(s: &str) -> Result<u64, String> {
+    if let Ok(ms) = s.trim().parse::<u64>() {
+        return Ok(ms);
+    }
+    if s.trim().ends_with(|c: char| c.is_ascii_alphabetic()) {
+        return nmbrs_runtime::timeval::parse_time_ms(s)
+            .map_err(|e| format!("http: timeout '{s}': {e}"));
+    }
+    Err(format!(
+        "http: timeout '{s}' is neither whole milliseconds (5000) nor a duration with a unit (5s)"
+    ))
 }
 
 /// The HTTP adapter: executes ops as HTTP requests.
@@ -359,10 +381,19 @@ impl DriverAdapter for HttpAdapter {
             // Named `request_timeout_ms` (not `timeout_ms`) so it
             // doesn't collide with the polling wrapper's loop-level
             // `timeout_ms`.
-            let per_op_timeout_ms = template.op.get("request_timeout_ms").and_then(|v| {
-                v.as_u64()
-                    .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-            });
+            let per_op_timeout_ms = match template.op.get("request_timeout_ms") {
+                None => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+                        .ok_or_else(|| {
+                            format!(
+                                "op '{}': request_timeout_ms {v} is not whole milliseconds",
+                                template.name
+                            )
+                        })?,
+                ),
+            };
 
             // `on_timeout: accept` is the fire-and-yield modifier
             // (SRD-74-style). When a request_timeout_ms is set and
@@ -404,11 +435,24 @@ impl DriverAdapter for HttpAdapter {
             // `request_timeout_ms` (the response deadline): this bounds the TCP
             // CONNECT phase, so an unreachable endpoint fails fast and `retries:`
             // kicks in instead of hanging on the OS default (~tens of seconds).
-            let connect_timeout_ms = template
-                .op
-                .get("connect_timeout")
-                .and_then(|v| v.as_str())
-                .and_then(|s| nmbrs_runtime::timeval::parse_time_ms(s).ok());
+            let connect_timeout_ms = match template.op.get("connect_timeout") {
+                None => None,
+                Some(v) => {
+                    let text = match v {
+                        serde_json::Value::String(s) => s.clone(),
+                        serde_json::Value::Number(n) => n.to_string(),
+                        other => {
+                            return Err(format!(
+                                "op '{}': connect_timeout {other} is not a duration",
+                                template.name
+                            ));
+                        }
+                    };
+                    Some(nmbrs_runtime::timeval::parse_time_ms(&text).map_err(|e| {
+                        format!("op '{}': connect_timeout '{text}': {e}", template.name)
+                    })?)
+                }
+            };
             let client = match connect_timeout_ms {
                 Some(_) => build_http_client(&self.config, connect_timeout_ms),
                 None => self.client.clone(),
@@ -751,6 +795,60 @@ mod tests {
         let _adapter = HttpAdapter::new();
     }
 
+    fn params(pairs: &[(&str, &str)]) -> std::collections::HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    /// `timeout` is whole milliseconds or a duration with a unit; any
+    /// other value fails the run instead of quietly becoming 30s.
+    #[test]
+    fn timeout_param_parses_or_fails() {
+        let ms =
+            |v: &str| HttpConfig::from_params(&params(&[("timeout", v)])).map(|c| c.timeout_ms);
+        assert_eq!(ms("5000"), Ok(5000));
+        assert_eq!(ms("5s"), Ok(5000));
+        assert_eq!(ms("250ms"), Ok(250));
+        for bad in ["soon", "-5", "1.5", ""] {
+            let err = ms(bad).expect_err(bad);
+            assert!(err.contains("timeout"), "{bad}: {err}");
+        }
+        assert_eq!(
+            HttpConfig::from_params(&params(&[])).map(|c| c.timeout_ms),
+            Ok(30_000)
+        );
+    }
+
+    /// An op-level timeout that does not parse is a `map_op` error.
+    #[tokio::test]
+    async fn bad_op_timeouts_fail_map_op() {
+        let adapter = HttpAdapter::new();
+        let mut op = http_op("GET", "http://127.0.0.1:1/", Some("quick"), None);
+        let err = adapter
+            .map_op(&op, test_kernel())
+            .await
+            .err()
+            .expect("request_timeout_ms 'quick' must fail");
+        assert!(err.contains("request_timeout_ms"), "{err}");
+
+        op.op.remove("request_timeout_ms");
+        op.op.insert(
+            "connect_timeout".into(),
+            serde_json::Value::String("fast".into()),
+        );
+        let err = adapter
+            .map_op(&op, test_kernel())
+            .await
+            .err()
+            .expect("connect_timeout 'fast' must fail");
+        assert!(err.contains("connect_timeout"), "{err}");
+
+        op.op.insert("connect_timeout".into(), serde_json::json!(2));
+        assert!(adapter.map_op(&op, test_kernel()).await.is_ok());
+    }
+
     /// Spin up a TCP listener that accepts a single connection
     /// and then sleeps forever — the canonical "server is busy
     /// doing the long thing, won't answer" shape that
@@ -988,7 +1086,7 @@ inventory::submit! {
         display_preference: |_params| nmbrs_runtime::adapter::DisplayPreference::Auto,
         supported_controls: || &[],
         create: |params| Box::pin(async move {
-            Ok(std::sync::Arc::new(HttpAdapter::with_config(HttpConfig::from_params(&params)))
+            Ok(std::sync::Arc::new(HttpAdapter::with_config(HttpConfig::from_params(&params)?))
                 as std::sync::Arc<dyn nmbrs_runtime::adapter::DriverAdapter>)
         }),
     }
@@ -1011,7 +1109,7 @@ inventory::submit! {
         driver: nmbrs_runtime::adapter::DEFAULT_DRIVER_NAME,
         share_capability: nmbrs_runtime::resource_pool::ShareCapability::Shared,
         resource_key: |params| {
-            let cfg = HttpConfig::from_params(params);
+            let cfg = HttpConfig::from_params(params)?;
             Ok(nmbrs_runtime::resource_pool::ResourceKey::new("http")
                 .with("base_url", cfg.base_url.unwrap_or_default())
                 .with("timeout_ms", cfg.timeout_ms.to_string()))
