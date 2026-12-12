@@ -1,4 +1,3 @@
-// Copyright 2024-2026 Jonathan Shook
 // SPDX-License-Identifier: Apache-2.0
 
 //! Bolt messages and their chunked framing.

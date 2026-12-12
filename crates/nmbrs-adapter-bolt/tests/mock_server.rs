@@ -1,4 +1,3 @@
-// Copyright 2024-2026 Jonathan Shook
 // SPDX-License-Identifier: Apache-2.0
 
 //! The client against an in-process Bolt server that follows a script:

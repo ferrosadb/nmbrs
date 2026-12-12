@@ -1,4 +1,3 @@
-// Copyright 2024-2026 Jonathan Shook
 // SPDX-License-Identifier: Apache-2.0
 
 //! `COPY … FROM STDIN` through the simple-query protocol.

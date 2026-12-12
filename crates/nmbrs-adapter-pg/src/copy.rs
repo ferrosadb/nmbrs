@@ -1,4 +1,3 @@
-// Copyright 2024-2026 Jonathan Shook
 // SPDX-License-Identifier: Apache-2.0
 
 //! Rows for `COPY … FROM STDIN` in the text format.

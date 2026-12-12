@@ -1,4 +1,3 @@
-// Copyright 2024-2026 Jonathan Shook
 // SPDX-License-Identifier: Apache-2.0
 
 //! PostgreSQL wire-protocol adapter (`adapter=pg`, SRD-124).
