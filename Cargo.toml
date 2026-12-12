@@ -48,6 +48,7 @@ nmbrs-runtime = { path = "crates/nmbrs-runtime", version = "=0.8.0", default-fea
 nmbrs-tui = { path = "crates/nmbrs-tui", version = "=0.8.0" }
 nmbrs-web = { path = "crates/nmbrs-web", version = "=0.8.0" }
 nmbrs-workload = { path = "crates/nmbrs-workload", version = "=0.8.0" }
+nmbrs-adapter-bolt = { path = "crates/nmbrs-adapter-bolt", version = "=0.8.0" }
 nmbrs-adapter-cql = { path = "crates/nmbrs-adapter-cql", version = "=0.8.0", default-features = false }
 nmbrs-adapter-http = { path = "crates/nmbrs-adapter-http", version = "=0.8.0" }
 nmbrs-adapter-logfile = { path = "crates/nmbrs-adapter-logfile", version = "=0.8.0" }

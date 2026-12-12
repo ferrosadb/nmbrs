@@ -147,6 +147,7 @@ documents below (30+) are the mechanism tier beneath it.
 | 121 | [A Bound Op Owns Its Program](121_bound_op.md) *(IMPLEMENTED 2026-12-08)* | The runtime keeps the kernel it bound an op against, with the dispenser and the sealed pull plan, in one `BoundOp`; `OpDispenser::canonical_kernel` and its `None` default leave, and no cycle-time read falls back to another kernel. Amends SRD-68 I-3 |
 | 122 | [A Secret Param's Value Is Never Written Down](122_secret_params.md) *(IMPLEMENTED 2026-12-09)* | The adapter that declares a param declares whether it is secret; every site that records params asks one function; `metrics.db` stores `<secret>`; a workload file may not hold a secret's value; `password_file` for the `cql` adapter |
 | 123 | [The CQL Adapter Connects Through a Secure Connect Bundle](123_cql_secure_connect_bundle.md) *(IMPLEMENTED 2026-12-09)* | `secure_connect_bundle=<zip>` on the cassandra-cpp engine; a config holds contact points or a bundle, never both; the scylla engine refuses a bundle by name. Depends on SRD-122 |
+| 124 | [The Bolt Adapter](124_bolt_adapter.md) *(IMPLEMENTED 2026-12-11)* | `adapter=bolt` runs Cypher over Bolt 5.0 / 4.4 with a client of its own; per-cycle placeholders become typed parameters verified as a named binder; a pool that grows to concurrency; records as row objects for `verify:`; server failures named by status code |
 
 ### 7. CLI and Build
 
