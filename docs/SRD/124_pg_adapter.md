@@ -92,7 +92,7 @@ are refused, as is any op field the adapter does not read (SRD-30 AD1).
 
 | Other op field | Applies to | Meaning |
 |---|---|---|
-| `columns` | `copy:` | the column wires, in order: a list or a comma-separated string |
+| `columns` | `copy:` | the column wires, in order, as bind points: `"{a}, {b}"` (§3.3) |
 | `request_timeout` | all | this op's budget, overriding the param |
 | `record_rows` | all | write each result's columns and rows to `results_file` |
 
@@ -150,7 +150,9 @@ display string; a value the server cannot parse fails that cycle with
 the server's message. `None` binds `NULL` (SRD-74).
 
 A `prepared:` op takes no `batch`: it is refused with a pointer to
-`copy:`.
+`copy:`. Op params inherit the workload's params, so a workload-level
+param named `batch` reaches every op; name the copy size something else
+(`rows_per_copy`) and pass it as the `copy:` op's `batch: "{rows_per_copy}"`.
 
 **Result cells.** Rows arrive in the binary format and are decoded per
 column type:
@@ -174,11 +176,17 @@ column type:
 ```yaml
 load:
   copy: "COPY {table} (id, name, score) FROM STDIN"
+  columns: "{id}, {name}, {score}"
   params:
     batch: 1000
 ```
 
-One invocation sends `batch` rows (default 1000) in one `COPY`.
+One invocation sends `batch` rows (default 1000) in one `COPY`. Its
+`rows_per_op` is `batch` (SRD-22 cover-once), and it reads each row by
+moving its own cursor and pulling the column wires, as a CQL batch does
+(SRD-68). A batched op that binds a value its phase supplies one cycle
+at a time is refused when it is built (AGENTS.md, "What this means in
+nmbrs").
 
 With `copy_protocol=simple` (the default) it goes through the
 simple-query protocol: `Query("COPY …")`, the server's
@@ -189,15 +197,17 @@ needed, at most `connections` of them, apart from the pool of §2.
 With `copy_protocol=extended` the statement is prepared and executed
 (`Parse`/`Bind`/`Execute`) on a connection of the pool, and the rows
 stream as `CopyData`. A server that prepares only queries and DML
-refuses it. Its
-`rows_per_op` is `batch` (SRD-22 cover-once), and it reads each row by
-moving its own cursor and pulling the column wires, as a CQL batch does
-(SRD-68). A batched op that binds a value its phase supplies one cycle
-at a time is refused when it is built (AGENTS.md, "What this means in
-nmbrs").
+refuses it.
 
-The column wires are `columns:`, or the statement's own column list.
-The statement takes phase constants only.
+The column wires are `columns:`, in order, each written as a bind point
+(`"{id}, {name}"`). The workload compiler keeps only the bindings an op
+names as bind points, and the statement takes phase constants only, so
+`columns:` is where the wires are named. A plain name (`id`) is read as
+the same wire, but is compiled only if another op names it. Without
+`columns:`, the statement's own column list names the wires, with the
+same limit. A wire that was not compiled is refused when the op is
+built, with this advice. In a list (`["{id}", "{name}"]`) the compiler
+does not see the bind points; use the string form.
 
 Values are written in the text format: `\N` for `None`, `t`/`f`,
 decimal integers, the shortest round-trip decimal for an `F64`

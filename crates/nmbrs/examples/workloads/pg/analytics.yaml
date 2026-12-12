@@ -5,8 +5,10 @@ description: |
     nmbrs run workload=examples/pg/analytics host=localhost port=5432 \
       username=postgres password_file=/path/to/password
 
-  - `load` sends `batch` rows per `COPY … FROM STDIN`; each row comes
+  - `load` sends `rows_per_copy` rows per `COPY … FROM STDIN`; each row comes
     from moving the op's cursor, so `rows` cycles write `rows` rows.
+    `columns` names the wires as bind points, which is what makes the
+    workload compile them.
   - `lookup` is prepared once per connection. Its parameter types come
     from the server and are checked against the bindings before the
     first cycle: `id` is a `bigint`, so the binding is an `i64`.
@@ -22,7 +24,7 @@ params:
   adapter: pg
   table: nmbrs_pg_analytics
   rows: 10000
-  batch: 1000
+  rows_per_copy: 1000
   results_file: pg_analytics_results.jsonl
 
 bindings: |
@@ -43,8 +45,9 @@ phases:
     ops:
       rows:
         copy: "COPY {table} (id, region, amount) FROM STDIN"
+        columns: "{id}, {region}, {amount}"
         params:
-          batch: "{batch}"
+          batch: "{rows_per_copy}"
   read:
     cycles: 100
     ops:
