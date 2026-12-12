@@ -34,6 +34,7 @@ the workload is initialized.
 | `request_timeout_ms` | adapter `timeout` | Request timeout for this op, in whole milliseconds. Any other value fails the op's setup. |
 | `connect_timeout` | OS default | Connect-phase timeout for this op, as a duration such as `"15s"` or `"500ms"` (a bare number is seconds). Any other value fails the op's setup. |
 | `on_timeout` | none | `accept` turns a client-side request timeout into a success with no body, instead of an error. Other errors are not affected. |
+| `rows_at` | none | A JSON pointer to the array of result rows in the response, such as `/results/bindings` for SPARQL results. The op's result is then that array, so `min_rows` counts its rows and `verify:` fields read the first one. A success response without an array there fails the op with `RowsAtMissing`. |
 | `expect_body` | `true` | Set `false` when an empty result is normal for this op. The log line for an accepted timeout then drops from Warn to Debug. |
 
 ### Results and errors

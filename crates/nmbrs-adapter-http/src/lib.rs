@@ -10,6 +10,8 @@
 //! - `content_type` — Content-Type header (default: application/json)
 //! - `headers` — additional headers as "Name: Value" lines
 //! - `ok_status` — expected status codes (default: 200-299)
+//! - `rows_at` — JSON pointer to the array of result rows
+//!   (`/results/bindings`); the op's result is that array
 //!
 //! Example workload:
 //! ```yaml
@@ -321,6 +323,7 @@ impl DriverAdapter for HttpAdapter {
             "connect_timeout",
             "expect_body",
             "ok_status",
+            "rows_at",
         ])
     }
 
@@ -471,6 +474,25 @@ impl DriverAdapter for HttpAdapter {
                 None => None,
             };
 
+            // `rows_at` — a JSON pointer (RFC 6901) to the array of
+            // rows in the response: `/results/bindings` for SPARQL
+            // results, `/rows` for an endpoint that wraps them. The
+            // op's result is then that array, so `min_rows` counts rows
+            // and `field:` reads the first one.
+            let rows_at = match template.op.get("rows_at") {
+                None => None,
+                Some(serde_json::Value::String(p)) if p.is_empty() || p.starts_with('/') => {
+                    Some(p.clone())
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "op '{}': rows_at {other} is not a JSON pointer; write one that \
+                         starts with `/`, such as `/results/bindings`",
+                        template.name
+                    ));
+                }
+            };
+
             Ok(Box::new(HttpDispenser {
                 client,
                 base_url: self.base_url.clone(),
@@ -483,6 +505,7 @@ impl DriverAdapter for HttpAdapter {
                 on_timeout_accept,
                 expect_body,
                 ok_status,
+                rows_at,
             }) as Box<dyn OpDispenser>)
         })
     }
@@ -521,6 +544,56 @@ struct HttpDispenser {
     /// Op-declared success statuses (`ok_status:`); `None` means
     /// the 2xx default.
     ok_status: Option<OkStatusSpec>,
+    /// `rows_at:` — a JSON pointer to the array of result rows in a
+    /// successful response. `None`: the whole body is the result.
+    rows_at: Option<String>,
+}
+
+/// The array `pointer` names in a successful response, as the op's
+/// result. A body that is not JSON, a pointer that names nothing, and
+/// a value that is not an array are errors: the op declared where its
+/// rows are, and a response without them did not return rows.
+fn select_rows(
+    pointer: &str,
+    parsed: Option<serde_json::Value>,
+    body_text: &str,
+) -> Result<serde_json::Value, ExecutionError> {
+    let fail = |message: String| {
+        ExecutionError::Op(AdapterError {
+            error_name: "RowsAtMissing".into(),
+            message,
+            retryable: false,
+        })
+    };
+    let snippet = || body_text.chars().take(200).collect::<String>();
+    let Some(mut json) = parsed else {
+        return Err(fail(format!(
+            "rows_at '{pointer}': the response is not JSON: {}",
+            snippet()
+        )));
+    };
+    match json.pointer_mut(pointer).map(serde_json::Value::take) {
+        Some(rows @ serde_json::Value::Array(_)) => Ok(rows),
+        Some(other) => Err(fail(format!(
+            "rows_at '{pointer}' names a {} in the response, not an array",
+            json_kind(&other)
+        ))),
+        None => Err(fail(format!(
+            "rows_at '{pointer}' names nothing in the response: {}",
+            snippet()
+        ))),
+    }
+}
+
+fn json_kind(v: &serde_json::Value) -> &'static str {
+    match v {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
 }
 
 impl OpDispenser for HttpDispenser {
@@ -758,9 +831,12 @@ impl OpDispenser for HttpDispenser {
                 } else {
                     None
                 };
-                let body: Box<dyn ResultBody> = match parsed_json {
-                    Some(v) => Box::new(JsonBody(v)),
-                    None => Box::new(TextBody(body_text)),
+                let body: Box<dyn ResultBody> = match (&self.rows_at, parsed_json) {
+                    (Some(pointer), parsed) => {
+                        Box::new(JsonBody(select_rows(pointer, parsed, &body_text)?))
+                    }
+                    (None, Some(v)) => Box::new(JsonBody(v)),
+                    (None, None) => Box::new(TextBody(body_text)),
                 };
                 Ok(OpResult {
                     body: Some(body),
@@ -819,6 +895,46 @@ mod tests {
             HttpConfig::from_params(&params(&[])).map(|c| c.timeout_ms),
             Ok(30_000)
         );
+    }
+
+    /// `rows_at` makes the named array the result, so `min_rows`
+    /// counts rows; a response without that array is an error.
+    #[test]
+    fn rows_at_selects_the_row_array_or_fails() {
+        let sparql = serde_json::json!({
+            "head": {"vars": ["p"]},
+            "results": {"bindings": [{"p": {"value": "a"}}, {"p": {"value": "b"}}]}
+        });
+        let rows = select_rows("/results/bindings", Some(sparql.clone()), "").unwrap();
+        assert_eq!(JsonBody(rows).element_count(), 2);
+
+        let name = |r: Result<serde_json::Value, ExecutionError>| match r {
+            Err(ExecutionError::Op(e)) => (e.error_name, e.message),
+            other => panic!("expected an op error, got {other:?}"),
+        };
+        let (n, m) = name(select_rows("/rows", Some(sparql.clone()), "{}"));
+        assert_eq!(n, "RowsAtMissing");
+        assert!(m.contains("names nothing"), "{m}");
+        let (_, m) = name(select_rows("/head", Some(sparql), ""));
+        assert!(m.contains("object"), "{m}");
+        let (_, m) = name(select_rows("/rows", None, "plain text"));
+        assert!(m.contains("not JSON"), "{m}");
+    }
+
+    #[tokio::test]
+    async fn rows_at_must_be_a_json_pointer() {
+        let adapter = HttpAdapter::new();
+        let mut op = http_op("GET", "http://127.0.0.1:1/", None, None);
+        op.op.insert(
+            "rows_at".into(),
+            serde_json::Value::String("results.bindings".into()),
+        );
+        let err = adapter
+            .map_op(&op, test_kernel())
+            .await
+            .err()
+            .expect("refused");
+        assert!(err.contains("JSON pointer"), "{err}");
     }
 
     /// An op-level timeout that does not parse is a `map_op` error.
