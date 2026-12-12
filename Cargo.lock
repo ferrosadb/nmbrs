@@ -3058,6 +3058,7 @@ dependencies = [
  "glob",
  "libc",
  "libtest-mimic",
+ "nmbrs-adapter-bolt",
  "nmbrs-adapter-cql",
  "nmbrs-adapter-host",
  "nmbrs-adapter-http",
@@ -3093,6 +3094,18 @@ dependencies = [
  "tokio",
  "veks-completion 4.4.0",
  "xxhash-rust",
+]
+
+[[package]]
+name = "nmbrs-adapter-bolt"
+version = "0.8.0"
+dependencies = [
+ "inventory",
+ "nmbrs-runtime",
+ "nmbrs-workload",
+ "polydat",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
