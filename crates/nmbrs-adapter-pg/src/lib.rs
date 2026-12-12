@@ -12,7 +12,8 @@
 //! | `prepared:` / `stmt:` | prepared on each connection, `$n` bound by the type the server reports, checked against the wires' types at construction |
 //! | `copy:` | `COPY … FROM STDIN`, `batch` rows per invocation in the text format, through the simple-query protocol on connections of its own |
 //!
-//! Other op fields: `columns` (a `copy:` op's column wires, in order),
+//! Other op fields: `columns` (a `copy:` op's column wires, in order, as
+//! bind points: `"{a}, {b}"`),
 //! `request_timeout` (this op's budget, a timeval) and `record_rows`
 //! (write each result's rows to `results_file`).
 //!
@@ -200,7 +201,9 @@ impl PgAdapter {
                 && parent.output_type(column).is_none()
             {
                 return Err(format!(
-                    "op '{op}': column `{column}` has no binding in this op's scope"
+                    "op '{op}': column `{column}` has no binding in this op's scope. The \
+                     workload compiles only the bindings an op names as bind points, so \
+                     write the column wires as `columns: \"{{a}}, {{b}}\"`"
                 ));
             }
         }
@@ -303,14 +306,27 @@ fn lvalue_specs(
 }
 
 /// `columns:` as a list or a comma-separated string.
+///
+/// A name may be written as a bind point, `{name}`. In a string, that is
+/// the form the workload compiler sees: it keeps only the bindings an op
+/// names as bind points, so `columns: "{a}, {b}"` is what makes the wires
+/// exist.
 fn column_list(value: &serde_json::Value) -> Result<Vec<String>, String> {
+    fn wire(item: &str) -> String {
+        let item = item.trim();
+        item.strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'))
+            .unwrap_or(item)
+            .trim()
+            .to_string()
+    }
     let names: Vec<String> = match value {
-        serde_json::Value::String(s) => s.split(',').map(|c| c.trim().to_string()).collect(),
+        serde_json::Value::String(s) => s.split(',').map(wire).collect(),
         serde_json::Value::Array(items) => items
             .iter()
             .map(|item| {
                 item.as_str()
-                    .map(|s| s.trim().to_string())
+                    .map(wire)
                     .ok_or_else(|| format!("expected wire names, got {item}"))
             })
             .collect::<Result<_, _>>()?,
@@ -456,6 +472,25 @@ mod tests {
         );
         assert!(column_list(&serde_json::json!("a,,b")).is_err());
         assert!(column_list(&serde_json::json!(3)).is_err());
+    }
+
+    #[test]
+    fn columns_may_be_written_as_bind_points() {
+        assert_eq!(
+            column_list(&serde_json::json!("{id}, { region },amount")).unwrap(),
+            vec!["id", "region", "amount"]
+        );
+        assert_eq!(
+            column_list(&serde_json::json!(["{a}", "b"])).unwrap(),
+            vec!["a", "b"]
+        );
+        assert!(column_list(&serde_json::json!("{a}, {}")).is_err());
+        // The string form is what the workload compiler scans for bind
+        // points; every wire must appear there to be compiled.
+        assert_eq!(
+            nmbrs_workload::bindpoints::referenced_bindings("{id}, {region}").unwrap(),
+            vec!["id", "region"]
+        );
     }
 
     #[test]
