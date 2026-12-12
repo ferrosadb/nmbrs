@@ -94,14 +94,7 @@ impl PgConfig {
         if port == 0 {
             return Err("pg: invalid port '0': expected 1-65535".into());
         }
-        let password = match (given("password"), given("password_file")) {
-            (Some(_), Some(_)) => {
-                return Err("pg: `password` and `password_file` were both given; give one".into());
-            }
-            (Some(v), None) => Some(v.to_string()),
-            (None, Some(path)) => Some(read_password_file(path)?),
-            (None, None) => None,
-        };
+        let password = nmbrs_runtime::secret_params::password_from_params("pg", params)?;
         let connections = match (given("connections"), given("concurrency")) {
             (Some(v), _) => parse_connections(v, "connections")?,
             // A phase concurrency written as a template (`{concurrency}`) is
@@ -197,21 +190,6 @@ fn parse_connections(v: &str, name: &str) -> Result<usize, String> {
             "pg: invalid {name} '{v}': expected a positive integer"
         )),
     }
-}
-
-/// The password a `password_file` holds: its content without one trailing
-/// line ending. The path, not the content, is what the run records.
-fn read_password_file(path: &str) -> Result<String, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("pg: cannot read password_file '{path}': {e}"))?;
-    let trimmed = text
-        .strip_suffix("\r\n")
-        .or_else(|| text.strip_suffix('\n'))
-        .unwrap_or(&text);
-    if trimmed.is_empty() {
-        return Err(format!("pg: password_file '{path}' is empty"));
-    }
-    Ok(trimmed.to_string())
 }
 
 #[cfg(test)]

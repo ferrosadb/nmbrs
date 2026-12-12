@@ -19,6 +19,7 @@ This adapter is used through the `nmbrs` CLI. Select it with `adapter=bolt`.
 | `port` | `7687` | Server port. |
 | `username` | none | With it, HELLO sends `basic` auth; without it, `none`. |
 | `password` | none | Secret: never recorded. Refused without `username`. |
+| `password_file` | none | Password read from this file, so it never appears on the command line. Give `password` or `password_file`, not both. |
 | `database` | server default | The database every op runs against. |
 | `max_connections` | unbounded | Cap on open connections; callers past it wait. |
 | `timeout` | `30s` | Deadline for one op's RUN and PULL. |

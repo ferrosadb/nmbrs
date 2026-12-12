@@ -62,6 +62,7 @@ not a silent difference: the adapter has no param for any of them.
 | `port` | `7687` | Server port |
 | `username` | none | With it, `basic` auth; without, `none` |
 | `password` | none | Secret (SRD-122). Refused without `username` |
+| `password_file` | none | Reads the password from a file (one trailing newline dropped); at most one of `password` / `password_file`; an unreadable or empty file is refused, naming the path |
 | `database` | server default | Database every op runs against (RUN's `db`) |
 | `max_connections` | unbounded | Cap on open connections |
 | `timeout` | `30s` | Deadline for one op's RUN + PULL |
@@ -184,7 +185,5 @@ user, password (by hash), database, cap and timeouts.
 
 ## Open
 
-1. `password_file`, as the `cql` adapter has (SRD-122), so a password
-   need not be typed on the command line.
-2. TLS (`bolt+s://`) and routing are not implemented.
-3. Explicit transactions, for multi-statement ops.
+1. TLS (`bolt+s://`) and routing are not implemented.
+2. Explicit transactions, for multi-statement ops.

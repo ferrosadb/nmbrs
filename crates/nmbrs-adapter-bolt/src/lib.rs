@@ -102,7 +102,7 @@ impl BoltConfig {
             }
         };
         let username = params.get("username").cloned();
-        let password = params.get("password").cloned();
+        let password = nmbrs_runtime::secret_params::password_from_params("bolt", params)?;
         if password.is_some() && username.is_none() {
             return Err("bolt: a password was given without a username".into());
         }
@@ -496,6 +496,7 @@ const KNOWN_PARAMS: &[&str] = &[
     "port",
     "username",
     "password",
+    "password_file",
     "database",
     "max_connections",
     "timeout",
@@ -575,6 +576,70 @@ mod tests {
             assert!(err.contains(why), "{k}={v}: {err}");
         }
         let err = BoltConfig::from_params(&params(&[("password", "p")])).unwrap_err();
+        assert!(err.contains("without a username"), "{err}");
+    }
+
+    /// A file this test owns, removed when it is dropped.
+    struct TempFile(std::path::PathBuf);
+    impl TempFile {
+        fn with(name: &str, content: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("nmbrs-bolt-{}-{name}", std::process::id()));
+            std::fs::write(&path, content).expect("write temp password file");
+            TempFile(path)
+        }
+        fn path(&self) -> &str {
+            self.0.to_str().expect("utf-8 temp path")
+        }
+    }
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            if let Err(e) = std::fs::remove_file(&self.0) {
+                eprintln!("could not remove {}: {e}", self.0.display());
+            }
+        }
+    }
+
+    /// The password can come from a file, so it never has to be on the
+    /// command line (where the process table and shell history see it).
+    #[test]
+    fn password_file_supplies_the_password() {
+        let f = TempFile::with("ok", "s3cret\n");
+        let c = BoltConfig::from_params(&params(&[("username", "u"), ("password_file", f.path())]))
+            .unwrap();
+        assert_eq!(c.password.as_deref(), Some("s3cret"));
+        assert_eq!(c.username.as_deref(), Some("u"));
+    }
+
+    #[test]
+    fn password_file_refusals_are_named() {
+        let f = TempFile::with("both", "x\n");
+        let err = BoltConfig::from_params(&params(&[
+            ("username", "u"),
+            ("password", "p"),
+            ("password_file", f.path()),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("both"), "{err}");
+
+        let empty = TempFile::with("empty", "\n");
+        let err = BoltConfig::from_params(&params(&[
+            ("username", "u"),
+            ("password_file", empty.path()),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("empty"), "{err}");
+
+        let err = BoltConfig::from_params(&params(&[
+            ("username", "u"),
+            ("password_file", "/nonexistent/nmbrs-bolt-pw"),
+        ]))
+        .unwrap_err();
+        assert!(err.contains("/nonexistent/nmbrs-bolt-pw"), "{err}");
+        assert!(err.starts_with("bolt:"), "{err}");
+
+        let f = TempFile::with("nouser", "x\n");
+        let err = BoltConfig::from_params(&params(&[("password_file", f.path())])).unwrap_err();
         assert!(err.contains("without a username"), "{err}");
     }
 
