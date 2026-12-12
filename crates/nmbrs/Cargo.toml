@@ -75,6 +75,7 @@ nmbrs-adapter-http = { workspace = true }
 nmbrs-adapter-logfile = { workspace = true }
 nmbrs-adapter-host = { workspace = true }
 nmbrs-adapter-plotter = { workspace = true }
+nmbrs-adapter-pg = { workspace = true }
 # CQL adapter — `default-features = false` so the engine choice
 # flows through nmbrs's own feature flags (engine-scylla /
 # engine-cassandra-cpp / all-engines).

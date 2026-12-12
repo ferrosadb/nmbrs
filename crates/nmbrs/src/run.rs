@@ -23,6 +23,7 @@
 extern crate nmbrs_adapter_host;
 extern crate nmbrs_adapter_http;
 extern crate nmbrs_adapter_logfile;
+extern crate nmbrs_adapter_pg;
 extern crate nmbrs_adapter_plotter;
 extern crate nmbrs_adapter_stdout;
 extern crate nmbrs_adapter_testkit;
