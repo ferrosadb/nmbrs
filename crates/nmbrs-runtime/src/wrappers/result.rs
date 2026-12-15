@@ -677,7 +677,7 @@ mod tests {
         }
         let mut k = crate::bindings::compile_scope_kernel(&src, &Default::default())
             .expect("kernel_with_extern_inputs compile");
-        k.set_inputs(&[0]);
+        k.put_coordinates(&[0]);
         k
     }
 

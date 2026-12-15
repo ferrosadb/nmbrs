@@ -124,9 +124,7 @@ impl From<HostWriteError> for WriteOutcome {
         match e {
             HostWriteError::Write(WriteError::UnknownWire { .. }) => WriteOutcome::NoSlot,
             HostWriteError::Write(
-                WriteError::CoordinateSlot { .. }
-                | WriteError::RegisterCoordinate { .. }
-                | WriteError::U64Coordinate { .. },
+                WriteError::CoordinateSlot { .. } | WriteError::RegisterCoordinate { .. },
             ) => WriteOutcome::Coordinate { reason },
             HostWriteError::Write(WriteError::ConstSlot { .. }) => WriteOutcome::Const { reason },
             HostWriteError::Write(WriteError::ReadOnly { .. }) => WriteOutcome::ReadOnly { reason },
@@ -136,10 +134,14 @@ impl From<HostWriteError> for WriteOutcome {
             HostWriteError::Write(
                 WriteError::TypeMismatch { .. }
                 | WriteError::OutOfRange { .. }
+                | WriteError::Conversion { .. }
                 | WriteError::FromParent { .. }
                 | WriteError::ExternSlot { .. },
             )
             | HostWriteError::Convert { .. } => WriteOutcome::TypeMismatch { reason },
+            // `WriteError` is non-exhaustive: a refusal this match does not
+            // yet name is still a refusal, reported with polydat's reason.
+            HostWriteError::Write(_) => WriteOutcome::TypeMismatch { reason },
         }
     }
 }
@@ -149,13 +151,11 @@ impl From<HostWriteError> for WriteOutcome {
 /// polydat 0.5 never converts at the write, so a value that may not be
 /// of the slot's declared type is converted first through
 /// `polydat::convert::to_port`, the catalog a converter node uses, and
-/// then written with the typed `set_input_at`. A value already of the
-/// slot's type passes through unconverted. `index` is `name`'s position
-/// in the kernel's inputs; the name is taken too so the per-cycle
-/// callers, which already hold it, pay no index-to-name lookup.
+/// then written with the typed `set_input`. A value already of the
+/// slot's type passes through unconverted. A name the kernel has no
+/// input for is refused by the write (`WriteError::UnknownWire`).
 pub fn write_input(
     kernel: &mut dyn polydat::Kernel,
-    index: usize,
     name: &str,
     value: Value,
 ) -> Result<(), HostWriteError> {
@@ -168,9 +168,7 @@ pub fn write_input(
         }
         None => value,
     };
-    kernel
-        .set_input_at(index, value)
-        .map_err(HostWriteError::Write)
+    kernel.set_input(name, value).map_err(HostWriteError::Write)
 }
 
 /// Cycle-time read surface a dispenser uses to resolve names from
@@ -377,10 +375,10 @@ impl ProgramKernel for polydat::kernel::PolydatKernel {
 /// `None` when the name doesn't appear on this kernel — callers
 /// surface as an unresolved-bindpoint error per SRD-68 I-1.
 ///
-/// The kernel may be on any engine. Names resolve on `program`, the
-/// interpreter program the kernel runs or was imaged from, whose
-/// indices it shares (`fiber_engine::agrees`); the kernel is then
-/// driven by index, so a compiled kernel pays no name lookup.
+/// The kernel may be on any engine; it is read and written by name,
+/// which every engine answers from a map. `program`, when given, is the
+/// interpreter program the kernel runs or was imaged from, and lists
+/// the names without asking the kernel.
 ///
 /// One value per name per cycle: an output read is kept for the life of
 /// these wires — one cycle's dispatch — so an op that references a
@@ -390,10 +388,15 @@ impl ProgramKernel for polydat::kernel::PolydatKernel {
 /// kernel as it is now.
 pub struct CycleWires<'a> {
     kernel: std::sync::Mutex<&'a mut dyn polydat::Kernel>,
-    /// Where names resolve: the interpreter program the kernel shares
-    /// indices with, or `None` to ask the kernel itself.
+    /// Where names are listed: the interpreter program the kernel runs
+    /// or was imaged from, or `None` to ask the kernel itself.
     program: Option<std::sync::Arc<polydat::kernel::PolydatProgram>>,
-    readings: std::sync::Mutex<std::collections::HashMap<usize, Value>>,
+    /// The outputs read this cycle, by name.
+    readings: std::sync::Mutex<std::collections::HashMap<String, Value>>,
+    /// The cursor ordinals [`WireSource::advance`] writes for each row of
+    /// the dispatched run, when the kernel belongs to a fiber of a phase
+    /// with cursors.
+    cursors: Option<crate::cursor_ordinals::RowCursors>,
 }
 
 impl<'a> CycleWires<'a> {
@@ -415,33 +418,26 @@ impl<'a> CycleWires<'a> {
             kernel: std::sync::Mutex::new(kernel),
             program: Some(program),
             readings: std::sync::Mutex::new(std::collections::HashMap::new()),
+            cursors: None,
         }
     }
 
-    /// Wrap a kernel of any engine, resolving names on the kernel
+    /// These wires, writing `cursors`' ordinals for each row a batch
+    /// advances to.
+    pub(crate) fn with_cursors(mut self, cursors: crate::cursor_ordinals::RowCursors) -> Self {
+        self.cursors = Some(cursors);
+        self
+    }
+
+    /// Wrap a kernel of any engine, listing names from the kernel
     /// itself. For a holder with no interpreter program in hand — an
-    /// adapter probing a fork of its `Arc<dyn Kernel>` parent; a
-    /// compiled kernel's name lookup is a scan, so a per-cycle path
-    /// uses [`Self::over`].
+    /// adapter probing a fork of its `Arc<dyn Kernel>` parent.
     pub fn of(kernel: &'a mut dyn polydat::Kernel) -> Self {
         Self {
             kernel: std::sync::Mutex::new(kernel),
             program: None,
             readings: std::sync::Mutex::new(std::collections::HashMap::new()),
-        }
-    }
-
-    fn output_index(&self, k: &dyn polydat::Kernel, name: &str) -> Option<usize> {
-        match &self.program {
-            Some(p) => p.output_index(name),
-            None => k.output_index(name),
-        }
-    }
-
-    fn input_index(&self, k: &dyn polydat::Kernel, name: &str) -> Option<usize> {
-        match &self.program {
-            Some(p) => p.find_input(name),
-            None => k.input_index(name),
+            cursors: None,
         }
     }
 
@@ -463,12 +459,16 @@ impl<'a> WireSource for CycleWires<'a> {
         // and scope-init constants. No external chain composition —
         // construction-time wiring set up every visible wire
         // (SRD-13f).
-        if let Some(output_idx) = self.output_index(&**k, name) {
+        if k.output_type(name).is_some() {
             let mut readings = self.readings.lock().expect("CycleWires readings poisoned");
-            let v = readings
-                .entry(output_idx)
-                .or_insert_with(|| k.pull_at(output_idx))
-                .clone();
+            let v = match readings.get(name) {
+                Some(v) => v.clone(),
+                None => {
+                    let v = k.pull(name);
+                    readings.insert(name.to_string(), v.clone());
+                    v
+                }
+            };
             if nmbrs_dirty_debug_enabled() && name == "query" {
                 let s = v.to_display_string();
                 let head: String = s.chars().take(64).collect();
@@ -492,8 +492,13 @@ impl<'a> WireSource for CycleWires<'a> {
 
     fn names(&self) -> Box<dyn Iterator<Item = String> + '_> {
         let (outputs, inputs): (Vec<String>, Vec<String>) = match &self.program {
+            // The outputs a kernel lists, as `Kernel::output_names` gives
+            // them on every engine.
             Some(p) => (
-                p.output_names().iter().map(|s| s.to_string()).collect(),
+                p.listed_output_names()
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect(),
                 p.input_names(),
             ),
             None => {
@@ -511,16 +516,13 @@ impl<'a> WireSource for CycleWires<'a> {
     fn reset(&self, name: &str) -> WriteOutcome {
         let mut k = self.kernel.lock().expect("CycleWires mutex poisoned");
         self.forget_readings();
-        let Some(idx) = self.input_index(&**k, name) else {
-            return WriteOutcome::NoSlot;
-        };
         // The declared default is by construction the slot's own
         // type, so this write cannot mismatch; the typed boundary
         // is still used rather than poking state directly.
-        let Some(default) = k.input_default_at(idx) else {
+        let Some(default) = k.input_default(name) else {
             return WriteOutcome::NoSlot;
         };
-        match write_input(&mut **k, idx, name, default) {
+        match write_input(&mut **k, name, default) {
             Ok(()) => WriteOutcome::Stored,
             Err(e) => e.into(),
         }
@@ -529,20 +531,17 @@ impl<'a> WireSource for CycleWires<'a> {
     fn write(&self, name: &str, value: Value) -> WriteOutcome {
         let mut k = self.kernel.lock().expect("CycleWires mutex poisoned");
         self.forget_readings();
-        let found = self.input_index(&**k, name);
         if nmbrs_debug_wires_enabled() {
             let cells: Vec<String> = k.cells_in_scope().iter().map(|c| c.name.clone()).collect();
-            let slot_cell = found.map(|idx| k.input_is_cell_bound(idx));
+            let slot_cell = k.input_is_cell_bound(name);
             eprintln!(
                 "WIRES.write name={name} value={value:?} slot_cell_bound={slot_cell:?} cells_in_scope={cells:?}"
             );
         }
         // Result and capture values arrive typed by the adapter, not
-        // by the slot, so they go through the converting write.
-        let Some(idx) = found else {
-            return WriteOutcome::NoSlot;
-        };
-        match write_input(&mut **k, idx, name, value) {
+        // by the slot, so they go through the converting write; a name
+        // with no input is refused there (`UnknownWire` → `NoSlot`).
+        match write_input(&mut **k, name, value) {
             Ok(()) => WriteOutcome::Stored,
             Err(e) => e.into(),
         }
@@ -552,7 +551,13 @@ impl<'a> WireSource for CycleWires<'a> {
         let mut k = self.kernel.lock().expect("CycleWires mutex poisoned");
         self.forget_readings();
         if k.coord_count() > 0 {
-            k.set_inputs(&[coord]);
+            k.put_coordinates(&[coord]);
+        }
+        // A batch advancing to a row reads that row's cursor ordinals
+        // (SRD 22, amendment 2026-12-15, C5): the driving cursor's is the
+        // row's own, the other cursors' come from their sources' items.
+        if let Some(cursors) = &self.cursors {
+            cursors.advance(&mut **k, coord);
         }
     }
 }
@@ -679,7 +684,7 @@ pub fn substitute_via_wires(template: &str, wires: &dyn WireSource) -> Result<St
                 // field value is exactly `{wire_name}` with no
                 // surrounding text, and the typed `Value` is handed
                 // to the adapter intact.
-                if is_binary_natural(v.port_type()) {
+                if v.port_type().is_some_and(is_binary_natural) {
                     return Err(format!(
                         "wire `{body}` holds {} which has no text-spliced \
                          representation suitable for a wire-protocol field. \
@@ -690,7 +695,7 @@ pub fn substitute_via_wires(template: &str, wires: &dyn WireSource) -> Result<St
                          wire is bound as a typed parameter alongside a \
                          text template containing placeholders (e.g. CQL \
                          `?`).",
-                        v.port_type()
+                        v.type_name()
                     ));
                 }
                 match v.to_display_strict() {
@@ -863,7 +868,8 @@ fn is_dotted_ident(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use polydat::dsl::compile::compile_polydat_interpreter;
+    use crate::interpreter_kernel;
+    use polydat::Kernel as _;
 
     #[test]
     fn scope_kernel_get_resolves_inputs_and_constants() {
@@ -876,7 +882,7 @@ mod tests {
              folded := 42\n",
         )
         .unwrap();
-        k.set_inputs(&[7]);
+        k.put_coordinates(&[7]);
         let wires: &dyn WireSource = &k;
         assert_eq!(wires.get("folded").map(|v| v.as_u64()), Some(42));
         assert_eq!(wires.get("cycle").map(|v| v.as_u64()), Some(7));
@@ -895,7 +901,7 @@ mod tests {
              cyc_dep := hash(cycle)\n",
         )
         .unwrap();
-        k.set_inputs(&[7]);
+        k.put_coordinates(&[7]);
         let wires: &dyn WireSource = &k;
         assert!(wires.get("cyc_dep").is_none());
     }
@@ -942,7 +948,7 @@ mod tests {
              cyc_dep := hash(cycle)\n",
         )
         .unwrap();
-        k.set_inputs(&[7]);
+        k.put_coordinates(&[7]);
         let cw = CycleWires::new(&mut k);
         let wires: &dyn WireSource = &cw;
         // Output pull works through CycleWires.
@@ -960,10 +966,9 @@ mod tests {
     /// and never leaves a stale prior reading.
     #[test]
     fn cycle_wires_reset_restores_declared_default() {
-        let mut k = compile_polydat_interpreter(
-            "input cycle: u64\nextern pressure: u64 = 7\nx := pressure + 1\n",
-        )
-        .unwrap();
+        let mut k =
+            interpreter_kernel("input cycle: u64\nextern pressure: u64 = 7\nx := pressure + 1\n")
+                .unwrap();
         let cw = CycleWires::new(&mut k);
         let wires: &dyn WireSource = &cw;
 
@@ -989,7 +994,7 @@ mod tests {
 
     #[test]
     fn cycle_wires_returns_none_for_unknown_name() {
-        let mut k = compile_polydat_interpreter("input cycle: u64\nx := 1\n").unwrap();
+        let mut k = interpreter_kernel("input cycle: u64\nx := 1\n").unwrap();
         let cw = CycleWires::new(&mut k);
         let wires: &dyn WireSource = &cw;
         assert!(wires.get("not_a_real_name").is_none());
@@ -1008,10 +1013,10 @@ mod tests {
         // adapter cycle time.
         //
         // This unit test simulates the shape directly via
-        // `compile_polydat_interpreter` rather than spinning up the full activity
+        // `interpreter_kernel` rather than spinning up the full activity
         // pipeline; it pins the contract that `wires.get` answers
         // for any name the program declares as an output.
-        let mut k = compile_polydat_interpreter(
+        let mut k = interpreter_kernel(
             "input cycle: u64\n\
              keyspace := \"baselines\"\n\
              table := \"vec_label_00\"\n\
@@ -1020,7 +1025,7 @@ mod tests {
              target_index_table := \"system_views.sai_column_indexes\"\n",
         )
         .unwrap();
-        k.set_inputs(&[0]);
+        k.put_coordinates(&[0]);
         let cw = CycleWires::new(&mut k);
         let wires: &dyn WireSource = &cw;
         assert_eq!(
@@ -1038,7 +1043,7 @@ mod tests {
 
     #[test]
     fn substitute_via_wires_resolves_bare_names() {
-        let mut k = compile_polydat_interpreter(
+        let mut k = interpreter_kernel(
             "input cycle: u64\n\
              keyspace := \"baselines\"\n\
              table := \"vec_label_00\"\n",
@@ -1052,7 +1057,7 @@ mod tests {
 
     #[test]
     fn substitute_via_wires_passes_through_literal_braces() {
-        let mut k = compile_polydat_interpreter(
+        let mut k = interpreter_kernel(
             "input cycle: u64\n\
              ks := \"baselines\"\n",
         )
@@ -1148,7 +1153,7 @@ mod tests {
 
     #[test]
     fn substitute_via_wires_errors_on_unresolved_name() {
-        let mut k = compile_polydat_interpreter("input cycle: u64\nx := \"a\"\n").unwrap();
+        let mut k = interpreter_kernel("input cycle: u64\nx := \"a\"\n").unwrap();
         let cw = CycleWires::new(&mut k);
         let err = substitute_via_wires("hi {nonexistent}", &cw).unwrap_err();
         assert!(
@@ -1171,7 +1176,7 @@ mod tests {
         // render as `""`. Empty string is a real value; absent is
         // not the same thing, and conflating them was the
         // wire-protocol corruption class this SRD closes.
-        let mut k = compile_polydat_interpreter(
+        let mut k = interpreter_kernel(
             "input cycle: u64\n\
              extern undef: str\n\
              const x := \"{undef}\"\n",
@@ -1213,7 +1218,7 @@ mod tests {
         // The fix mirrors `nmbrs_workload::bindpoints::extract_bind_points`:
         // when `{` is followed by `'` or `"`, treat it as a CQL
         // map opener (emit the brace, continue scanning).
-        let mut k = compile_polydat_interpreter(
+        let mut k = interpreter_kernel(
             "input cycle: u64\n\
              optimize_for := \"RECALL\"\n\
              similarity_function := \"EUCLIDEAN\"\n",
@@ -1233,7 +1238,7 @@ mod tests {
 
     #[test]
     fn substitute_via_wires_errors_on_qualifier_prefix() {
-        let mut k = compile_polydat_interpreter("input cycle: u64\nx := \"a\"\n").unwrap();
+        let mut k = interpreter_kernel("input cycle: u64\nx := \"a\"\n").unwrap();
         let cw = CycleWires::new(&mut k);
         let err = substitute_via_wires("hi {bind:x}", &cw).unwrap_err();
         assert!(
@@ -1244,7 +1249,7 @@ mod tests {
 
     #[test]
     fn substitute_via_wires_passes_through_inline_expr() {
-        let mut k = compile_polydat_interpreter("input cycle: u64\nx := \"a\"\n").unwrap();
+        let mut k = interpreter_kernel("input cycle: u64\nx := \"a\"\n").unwrap();
         let cw = CycleWires::new(&mut k);
         let resolved = substitute_via_wires("v = {{x + 1}}", &cw).unwrap();
         // `{{...}}` is reserved for the inline-expression desugar
@@ -1287,12 +1292,8 @@ mod tests {
         .unwrap();
         // Populate the input slot the way the phase kernel does
         // after binding under the for_each bound_kernel.
-        let opt_idx = parent
-            .program()
-            .find_input("optimize_for")
-            .expect("optimize_for input slot");
         parent
-            .set_input_at(opt_idx, Value::Str("RECALL".into()))
+            .set_input("optimize_for", Value::Str("RECALL".into()))
             .expect("write optimize_for");
 
         // Child: program declares the same name as an extern.
@@ -1337,8 +1338,7 @@ mod tests {
         // body) gives materialize_wiring_from_outer something to walk. With ONLY
         // an extern decl, there's no body reference, no auto-passthrough,
         // and the chain breaks.
-        use polydat::dsl::compile::compile_polydat_interpreter;
-        let k = compile_polydat_interpreter(
+        let k = interpreter_kernel(
             "input cycle: u64\n\
              extern optimize_for: str\n",
         )
@@ -1357,12 +1357,12 @@ mod tests {
         // underlying kernel's coord input so subsequent `get`
         // calls produce values for that coord. Verify by pulling
         // a coord-dependent output before and after advance.
-        let mut k = compile_polydat_interpreter(
+        let mut k = interpreter_kernel(
             "input cycle: u64\n\
              id := format_u64(cycle, 10)\n",
         )
         .unwrap();
-        k.set_inputs(&[0]);
+        k.put_coordinates(&[0]);
         let cw = CycleWires::new(&mut k);
         let wires: &dyn WireSource = &cw;
         // First read at cycle=0.
@@ -1400,13 +1400,13 @@ mod tests {
         // input (e.g. `count`), then a later wrapper or the eval
         // cone reads it. `wires.write` lands the value; `wires.get`
         // returns it on the next read.
-        let mut k = compile_polydat_interpreter(
+        let mut k = interpreter_kernel(
             "input cycle: u64\n\
              extern count: u64\n\
              extern body: json\n",
         )
         .unwrap();
-        k.set_inputs(&[0]);
+        k.put_coordinates(&[0]);
         let cw = CycleWires::new(&mut k);
         let wires: &dyn WireSource = &cw;
 
@@ -1422,7 +1422,7 @@ mod tests {
     fn cycle_wires_write_returns_no_slot_for_unknown_name() {
         // The closure-binding economy's DCE signal: no slot, value
         // silently dropped. Caller is unaffected.
-        let mut k = compile_polydat_interpreter("input cycle: u64\nx := 1\n").unwrap();
+        let mut k = interpreter_kernel("input cycle: u64\nx := 1\n").unwrap();
         let cw = CycleWires::new(&mut k);
         let wires: &dyn WireSource = &cw;
         assert_eq!(wires.write("nope", Value::U64(99)), WriteOutcome::NoSlot);
@@ -1434,13 +1434,13 @@ mod tests {
         // input, read an output that depends on it through the
         // eval cone. This is the metrics-wrapper-reading-row_count
         // scenario from the design memo.
-        let mut k = compile_polydat_interpreter(
+        let mut k = interpreter_kernel(
             "input cycle: u64\n\
              extern count: u64\n\
              row_count := count\n",
         )
         .unwrap();
-        k.set_inputs(&[0]);
+        k.put_coordinates(&[0]);
         let cw = CycleWires::new(&mut k);
         let wires: &dyn WireSource = &cw;
 
@@ -1462,7 +1462,7 @@ mod tests {
     fn resolve_op_fields_four_case_dispatch() {
         // Pin the four-case dispatch contract for op-field resolution.
         // See `resolve_op_fields_via_wires` doc for the cases.
-        let mut k = compile_polydat_interpreter(
+        let mut k = interpreter_kernel(
             "input cycle: u64\n\
              table := \"users\"\n\
              count := 42\n",
@@ -1530,8 +1530,8 @@ mod tests {
         // (hash is deterministic per coordinate, but the kernel's
         // dirty-tracking would require a state mutation to
         // re-fire — the property still holds).
-        let mut k = compile_polydat_interpreter("input cycle: u64\nh := hash(cycle)\n").unwrap();
-        k.set_inputs(&[42]);
+        let mut k = interpreter_kernel("input cycle: u64\nh := hash(cycle)\n").unwrap();
+        k.put_coordinates(&[42]);
         let cw = CycleWires::new(&mut k);
         let wires: &dyn WireSource = &cw;
         let v1 = wires.get("h").unwrap().as_u64();

@@ -122,7 +122,7 @@ pub fn build_for_each_scope_kernel(
         // values arrive as strings.
         let detected_type = values
             .first()
-            .map(polydat::ast::Value::port_type)
+            .and_then(polydat::ast::Value::port_type)
             .unwrap_or(polydat::ast::PortType::Str);
         source.push_str(&format!("extern {var}: {detected_type}\n"));
         emitted.insert(var.clone());
@@ -192,15 +192,11 @@ pub fn build_for_each_scope_kernel(
     // bridge. The for_each synthesiser threads polydat_lib_paths /
     // workload_dir / strict through CompileOptions so the
     // underlying compile invocation matches the legacy call.
-    let compile_options = polydat::kernel::subcontext::CompileOptions {
-        workload_dir: workload_dir.map(|p| p.to_path_buf()),
-        polydat_lib_paths,
-        strict,
-        required_outputs: Vec::new(),
-        context_label: Some(context.to_string()),
-        cursor_limit: None,
-        ..Default::default()
-    };
+    let mut compile_options = polydat::dsl::CompileOptions::default()
+        .lib_paths(polydat_lib_paths)
+        .strict(strict)
+        .context(context);
+    compile_options.source_dir = workload_dir.map(|p| p.to_path_buf());
     crate::scope_kernel::ScopeKernel::synthesize_under(
         parent_kernel,
         crate::scope_kernel::SourceMatter::source(context, source, compile_options)

@@ -19,7 +19,6 @@ use nmbrs_runtime::wires::WireSource;
 use polydat::Kernel;
 use polydat::ast::Value;
 use polydat::dataset_value::DatasetValue;
-use polydat::dsl::compile::compile_polydat_interpreter;
 use polydat::library::vectors::fixtures;
 
 /// A kernel as the wires a dispenser reads, at the cycle last set.
@@ -27,7 +26,7 @@ struct Wires(Mutex<Box<dyn Kernel>>);
 
 impl Wires {
     fn at(&self, cycle: u64) {
-        self.0.lock().unwrap().set_inputs(&[cycle]);
+        self.0.lock().unwrap().put_coordinates(&[cycle]);
     }
 }
 
@@ -46,17 +45,21 @@ fn kernel(profile: &str) -> (tempfile::TempDir, Wires) {
     let tmp = tempfile::tempdir().expect("a temp directory");
     let dataset = fixtures::predicated(tmp.path()).expect("the fixture");
     let source = format!("{}:{profile}", dataset.display());
-    let program = compile_polydat_interpreter(&format!(
-        "input cycle: u64\n\
-         forms := predicate_forms(\"{source}\")\n\
-         filter := predicate_at(forms, cycle)\n\
-         layout := record_forms(\"{source}\")\n\
-         record := record_at(layout, cycle)\n\
-         query := cycle\n\
-         k := cycle\n"
-    ))
+    let program = polydat::dsl::compile_interpreter(
+        &format!(
+            "input cycle: u64\n\
+             forms := predicate_forms(\"{source}\")\n\
+             filter := predicate_at(forms, cycle)\n\
+             layout := record_forms(\"{source}\")\n\
+             record := record_at(layout, cycle)\n\
+             query := cycle\n\
+             k := cycle\n"
+        ),
+        &polydat::dsl::CompileOptions::default(),
+    )
     .expect("the predicated wires compile")
-    .into_program();
+    .program()
+    .clone();
     let kernel = polydat::KernelProgram::create_kernel(program);
     (tmp, Wires(Mutex::new(kernel)))
 }

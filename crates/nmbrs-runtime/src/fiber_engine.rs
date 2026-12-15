@@ -4,19 +4,19 @@
 //! The engine nmbrs runs its kernels on.
 //!
 //! Scope synthesis reads program structure on the interpreter
-//! (`PolydatProgram`), and pull plans resolve their indices against the
-//! interpreter's program. Every kernel that runs — each scope of the
-//! tree ([`crate::scope_kernel::ScopeKernel`]), each fiber's main kernel,
-//! its per-op kernels, the kernels adapters hold — runs on a compiled
-//! engine instead, bound under its parent through the engine-neutral
-//! `Kernel` surface (polydat's native_scope_trees.md).
+//! (`PolydatProgram`), and pull plans and cycle wires list their names
+//! from the interpreter's program. Every kernel that runs — each scope
+//! of the tree ([`crate::scope_kernel::ScopeKernel`]), each fiber's main
+//! kernel, its per-op kernels, the kernels adapters hold — runs on a
+//! compiled engine instead, bound under its parent through the
+//! engine-neutral `Kernel` surface (polydat's native_scope_trees.md),
+//! and is read and written by name.
 //!
 //! A compiled image stands in for an interpreter program only where it
-//! reports the same inputs and outputs in the same order, which is what
-//! lets an index resolved on the interpreter's program drive the image.
-//! polydat guarantees that for a scope module's images; an image
-//! compiled separately from the same source is checked here, once, and
-//! an image that disagrees is not used.
+//! has the same inputs, outputs and coordinate count, so every name the
+//! program lists is one the image answers. Order is not compared: no
+//! position is shared between kernels (polydat seals a position to its
+//! own kernel). An image that disagrees is not used.
 
 use std::sync::Arc;
 
@@ -34,19 +34,48 @@ pub fn fiber_engine() -> polydat::Engine {
     polydat::Engine::default()
 }
 
-/// Whether `image` has `program`'s inputs and outputs in the same
-/// order, coordinates first — the condition for driving it with indices
-/// resolved on `program`.
-pub fn agrees(program: &PolydatProgram, image: &Arc<dyn KernelProgram>) -> bool {
+/// Whether `image` has `program`'s inputs and listed outputs, by name,
+/// and its coordinate count — the condition for reading every name
+/// `program` lists from a kernel of `image`. `Err` names what differs.
+pub fn agrees(program: &PolydatProgram, image: &Arc<dyn KernelProgram>) -> Result<(), String> {
+    use std::collections::BTreeSet;
     let kernel = image.clone().create_kernel();
-    let outputs: Vec<String> = program
-        .output_names()
-        .iter()
-        .map(|n| n.to_string())
-        .collect();
-    kernel.input_names() == program.input_names()
-        && kernel.output_names() == outputs
-        && kernel.coord_count() == program.coord_count()
+    let differ = |what: &str, ours: BTreeSet<String>, theirs: BTreeSet<String>| {
+        let missing: Vec<&String> = ours.difference(&theirs).collect();
+        let extra: Vec<&String> = theirs.difference(&ours).collect();
+        if missing.is_empty() && extra.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "its compiled image's {what} differ: missing {missing:?}, extra {extra:?}"
+            ))
+        }
+    };
+    differ(
+        "inputs",
+        program.input_names().into_iter().collect(),
+        kernel.input_names().into_iter().collect(),
+    )?;
+    // The outputs a kernel lists: those the program wrote, none the
+    // compiler made for a part of an expression (`r__anon_0`); every
+    // output is still read by name on every engine.
+    differ(
+        "listed outputs",
+        program
+            .listed_output_names()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        kernel.output_names().into_iter().collect(),
+    )?;
+    if kernel.coord_count() != program.coord_count() {
+        return Err(format!(
+            "its compiled image has {} coordinates, the program {}",
+            kernel.coord_count(),
+            program.coord_count()
+        ));
+    }
+    Ok(())
 }
 
 /// The fiber-engine image of a scope module, or `None` when the
@@ -54,14 +83,13 @@ pub fn agrees(program: &PolydatProgram, image: &Arc<dyn KernelProgram>) -> bool 
 /// module's kernels then stay on the interpreter.
 pub fn module_image(module: &OpTemplateModule, context: &str) -> Option<Arc<dyn KernelProgram>> {
     match module.program_on(fiber_engine()) {
-        Ok(image) if agrees(module.program(), &image) => Some(image),
-        Ok(_) => {
-            warn_interpreter(
-                context,
-                "its compiled image lists inputs or outputs differently",
-            );
-            None
-        }
+        Ok(image) => match agrees(module.program(), &image) {
+            Ok(()) => Some(image),
+            Err(why) => {
+                warn_interpreter(context, &why);
+                None
+            }
+        },
         Err(e) => {
             warn_interpreter(context, &e.to_string());
             None
@@ -75,24 +103,19 @@ pub fn module_image(module: &OpTemplateModule, context: &str) -> Option<Arc<dyn 
 pub fn source_image(
     program: &PolydatProgram,
     source: &str,
-    options: &polydat::dsl::compile::CompileOptions,
+    options: &polydat::dsl::CompileOptions,
     context: &str,
 ) -> Option<Arc<dyn KernelProgram>> {
-    let options = polydat::dsl::compile::CompileOptions {
-        engine: fiber_engine(),
-        ..options.clone()
-    };
-    match polydat::dsl::compile::compile_polydat_kernel_with_options(source, &options, None) {
+    let options = options.clone().engine(fiber_engine());
+    match polydat::dsl::compile(source, &options) {
         Ok(kernel) => {
             let image = kernel.into_program();
-            if agrees(program, &image) {
-                Some(image)
-            } else {
-                warn_interpreter(
-                    context,
-                    "its compiled image lists inputs or outputs differently",
-                );
-                None
+            match agrees(program, &image) {
+                Ok(()) => Some(image),
+                Err(why) => {
+                    warn_interpreter(context, &why);
+                    None
+                }
             }
         }
         Err(e) => {

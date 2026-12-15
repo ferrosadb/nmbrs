@@ -473,9 +473,9 @@ phases:
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       const query_counts := query_count(prebuffered)
       cursor q = until_elapsed(query_counts, min_query_ms)
-      query_vector := query_vector_at(prebuffered, q % query_counts)
-      predicate := predicate_value_at(prebuffered, q % query_counts)
-      ground_truth := filtered_neighbor_indices_at(prebuffered, q % query_counts)
+      query_vector := query_vector_at(prebuffered, q.ordinal % query_counts)
+      predicate := predicate_value_at(prebuffered, q.ordinal % query_counts)
+      ground_truth := filtered_neighbor_indices_at(prebuffered, q.ordinal % query_counts)
 
       # ── Per-query ann_options clause assembly ───────────────
       # `select_str` is binary (cond, then, else); nesting picks

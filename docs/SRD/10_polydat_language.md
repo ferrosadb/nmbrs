@@ -190,6 +190,22 @@ only reference the enclosing scope's bindings or its own.
 Cross-op coupling via bindings is a code smell — promote the
 shared binding to the enclosing scope instead.
 
+## Names a Scope Reads
+
+A scope's bindings read the names its own body declares and the
+names of the scopes around it. A name it reads that neither declares
+is refused when the scope is built, naming the nearest name (polydat
+0.16.1). One shape keeps the top-level program's inference: a scope
+that declares no `input`, under a parent that has no coordinates, is
+the first to take coordinates, and they are the names its bindings
+read that nothing declares, as `u64` coordinates in name order
+(polydat 0.17.0's `SubcontextBuilder::infer_coordinates`, which nmbrs
+turns on for that shape only). A
+phase under a workload root or a `for_each` scope reads `cycle` that
+way; nothing about that name is special. A predicate (a stop
+condition) only reads its scope's names and takes no coordinates, and
+strict mode infers none.
+
 ---
 
 ## Cursor Declarations
@@ -213,11 +229,18 @@ that take the cursor's ordinal as input and return typed values:
 ```
 cursor base = range(0, vector_count("example:label_00"))
 const prebuffer := dataset_prebuffer("example:label_00")
-id := format_u64(base, 10)
-train_vector := vector_at(base, "example:label_00")
+id := format_u64(base.ordinal, 10)
+train_vector := vector_at(base.ordinal, "example:label_00")
 ```
 
-Here `base` resolves to the cursor's current ordinal value.
+Here `base.ordinal` is the cursor's current ordinal. A cursor is read
+through its projections (`ordinal`, `partitions`, and `cursor` for one
+declared `over` a partition); its bare name is not a value (amendment
+2026-12-15, polydat 0.15). Through polydat 0.14 a bare `base` compiled
+to a separately inferred `u64` input, not the cursor, so it read
+whatever coordinate the runtime put — the cycle — and ignored any
+partition the cursor was narrowed to; 0.15 refuses it as an unknown
+wire.
 Accessor functions like `vector_at` use that ordinal to look up
 the corresponding data. This separation means the cursor is a
 simple Polydat node with a `u64` output, and all data access is
@@ -252,8 +275,8 @@ Verbose form a workload would write today without sugar:
 ```
 cursor row = range(0, vector_count("example:label_00"))
 const prebuffer := dataset_prebuffer("example:label_00")
-id := format_u64(row, 10)
-train_vector := vector_at_bytes(row, "example:label_00")
+id := format_u64(row.ordinal, 10)
+train_vector := vector_at_bytes(row.ordinal, "example:label_00")
 ```
 
 Equivalent sugared form:

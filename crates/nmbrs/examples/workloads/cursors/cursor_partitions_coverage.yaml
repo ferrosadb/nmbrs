@@ -74,7 +74,7 @@
 # end_ordinal,partition_count}` projections that the workload can
 # interpolate or read via stdlib helpers (`start_of(p)`, `end_of(p)`,
 # `idx_of(p)`, `cardinality(p)`, `mod_in(n,p)`, `at(p,i)`,
-# `clamp_in(n,p)`, `count_of(p)`, `random_in(p,seed)`,
+# `clamp_in(n,p)`, `partition_count_of(p)`, `random_in(p,seed)`,
 # `subdivide(p,n)`), or through the scalar dotted wires
 # (`q.cursor.idx`, `.partition_count`, `.start_pct`, `.end_pct`,
 # `.start_ordinal`, `.end_ordinal`) which also interpolate in
@@ -223,6 +223,16 @@ scenarios:
   # The first 1000 rows.
   form1_literal_end:
     - form1_literal_end_phase
+
+  # A cursor whose range starts above 0 walks from its start:
+  # range(500, 504) yields ordinals 500..503 (SRD 22, C2).
+  range_start_literal:
+    - range_start_literal_phase
+
+  # A partition is positions in the extent, after the start:
+  # `over "2..5"` on range(500, 600) yields ordinals 502..504.
+  range_start_partitioned:
+    - range_start_partitioned_phase
 
   # ─────────────────────────────────────────────────────────────
   # Form 2 — delta list (with and without `*` remainder)
@@ -1276,6 +1286,26 @@ phases:
         adapter: stdout
         stmt: "cp/form1 lo={lo} hi={hi}"
 
+  range_start_literal_phase:
+    concurrency: 1
+    bindings: |
+      cursor b = range(500, 504)
+      o := b.ordinal
+    ops:
+      emit:
+        adapter: stdout
+        stmt: "cp/start ord={o}"
+
+  range_start_partitioned_phase:
+    concurrency: 1
+    bindings: |
+      cursor b = range(500, 600) over "2..5"
+      o := b.ordinal
+    ops:
+      emit:
+        adapter: stdout
+        stmt: "cp/start ord={o}"
+
   form1_mixed_lp_phase:
     cycles: 1
     concurrency: 1
@@ -1666,7 +1696,7 @@ phases:
     concurrency: 1
     bindings: |
       cursor q = until_passes(10, 5) over p
-      n := q
+      n := q.ordinal
     ops:
       emit:
         adapter: stdout
@@ -1709,7 +1739,7 @@ phases:
     concurrency: 1
     bindings: |
       cursor q = range(0, 50)
-      n := q
+      n := q.ordinal
     ops:
       emit:
         adapter: stdout

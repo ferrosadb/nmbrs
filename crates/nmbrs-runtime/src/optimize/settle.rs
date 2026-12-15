@@ -14,14 +14,14 @@
 //!
 //! [`SettleInterpreter`] is the settle-signal engine. It owns one
 //! persistent settle-kernel — typically the phase's objective bindings
-//! plus `(stable_value, stable) := is_stable(<objective>, …)` — and is
+//! plus `(stable_value, stable) := stability(<objective>, …)` — and is
 //! driven once per cadence pulse:
 //!
 //! 1. `set_input` on the kernel's poke input advances the generation,
 //!    which dirties **every** non-deterministic node (engine rule, see
 //!    `kernel::engines::set_input`): the embedded volatile objective
 //!    reader re-reads the latest published window and
-//!    [`is_stable`](polydat::library::stability) re-evaluates — exactly
+//!    [`stability`](polydat::library::stability) re-evaluates — exactly
 //!    one new sample on its ring.
 //! 2. Pull `stable` then `stable_value`; both land on that single
 //!    evaluation (generation cache), so the multi-output node
@@ -48,6 +48,7 @@ use polydat::ast::Value;
 use polydat::kernel::PolydatProgram;
 
 use super::phase_pulse::{PhaseStopEvaluator, PulseEvaluator, StopOutcomeCell};
+use super::poke::Poke;
 use crate::phase_outcome::Outcome;
 
 /// Convert a pulled objective wire to f64 with the same numeric
@@ -66,7 +67,7 @@ fn objective_to_f64(v: &Value) -> f64 {
 /// The latest reading a [`SettleInterpreter`] publishes.
 #[derive(Clone, Copy, Debug)]
 pub struct SettleReading {
-    /// The stabilized objective value — `is_stable`'s `stable_value`
+    /// The stabilized objective value — `stability`'s `stable_value`
     /// output (the median of the recent window). This is what the
     /// phase executor reads as the objective at completion.
     pub value: f64,
@@ -92,11 +93,11 @@ pub struct SettleInterpreter {
     /// takes no part in the scope tree, so it is driven through the
     /// engine-neutral [`Kernel`] trait.
     kernel: Box<dyn Kernel>,
-    /// Index of the kernel's `samples: vec_f64` input, the window
-    /// `is_stable` judges.
-    samples_input: usize,
+    /// The kernel's `samples: vec_f64` input, the window `stability`
+    /// judges.
+    samples_input: String,
     /// The most recent samples, oldest first, at most `horizon` of them.
-    /// `is_stable` is a pure function of its window, so the interpreter
+    /// `stability` is a pure function of its window, so the interpreter
     /// owns the history.
     window: std::collections::VecDeque<f64>,
     horizon: usize,
@@ -109,7 +110,7 @@ pub struct SettleInterpreter {
 impl SettleInterpreter {
     /// Build an interpreter over a compiled settle kernel. `samples` is
     /// its `vec_f64` window input; `value_wire` / `stable_wire` are the
-    /// `is_stable` multi-output wire names; `horizon` is how many recent
+    /// `stability` multi-output wire names; `horizon` is how many recent
     /// samples the window holds.
     ///
     /// # Panics
@@ -121,12 +122,12 @@ impl SettleInterpreter {
         stable_wire: &str,
         horizon: usize,
     ) -> Self {
-        let samples_input = kernel
-            .input_index(samples)
-            .unwrap_or_else(|| panic!("settle kernel has no `{samples}` input"));
+        if kernel.input_port_type(samples).is_none() {
+            panic!("settle kernel has no `{samples}` input");
+        }
         Self {
             kernel,
-            samples_input,
+            samples_input: samples.to_string(),
             window: std::collections::VecDeque::with_capacity(horizon),
             horizon,
             value_wire: value_wire.to_string(),
@@ -145,7 +146,7 @@ impl SettleInterpreter {
 
     /// Deliver one cadence pulse: append `sample` to the window (dropping
     /// the oldest past `horizon`), write the window to the kernel, read
-    /// `is_stable`'s verdict on it, publish the stabilized value, and
+    /// `stability`'s verdict on it, publish the stabilized value, and
     /// return the reading.
     pub fn pulse(&mut self, sample: f64) -> SettleReading {
         self.pulses += 1;
@@ -157,13 +158,24 @@ impl SettleInterpreter {
         // `samples` is a `vec_f64` extern, so a `VecF64` write cannot be
         // refused; a refusal is a malformed settle kernel.
         self.kernel
-            .set_input_at(
-                self.samples_input,
+            .set_input(
+                &self.samples_input,
                 Value::VecF64(polydat::ast::SliceArc::from_vec(window)),
             )
             .expect("settle kernel refused its vec_f64 `samples` extern");
-        let stable = self.kernel.pull(&self.stable_wire).as_u64() != 0;
-        let value = self.kernel.pull(&self.value_wire).as_f64();
+        // `stability` answers `None` on both outputs for an empty window,
+        // which has no median: no verdict is not stable, and no level is
+        // NaN, the settle loop's "no data", never a 0.
+        let stable = self
+            .kernel
+            .pull(&self.stable_wire)
+            .try_as_bool()
+            .unwrap_or(false);
+        let value = self
+            .kernel
+            .pull(&self.value_wire)
+            .try_as_f64()
+            .unwrap_or(f64::NAN);
 
         let reading = SettleReading {
             value,
@@ -178,14 +190,14 @@ impl SettleInterpreter {
 /// The settle detector as a [`PulseEvaluator`]. It holds the phase's
 /// **objective kernel** (a clone of node X's kernel — already bound to
 /// this evaluation's coordinate, the same kernel
-/// `read_objective_at_completion` pulls) and a fixed `is_stable`
+/// `read_objective_at_completion` pulls) and a fixed `stability`
 /// engine. Each cadence pulse:
 ///
 /// 1. positions the objective kernel at the pulse's ordinal on its
 ///    coordinate input (typically `cycle`); a volatile objective reader
 ///    re-reads the latest published window on every pull regardless;
 /// 2. pulls the objective wire — the fresh windowed objective value;
-/// 3. feeds it to [`SettleInterpreter`] (`is_stable`).
+/// 3. feeds it to [`SettleInterpreter`] (`stability`).
 ///
 /// It yields a terminal [`Outcome`] when the objective settles
 /// (`interrupted` — stopped early, register trustworthy) or when the
@@ -194,7 +206,7 @@ impl SettleInterpreter {
 pub struct SettleEvaluator {
     objective: ScopeKernel,
     objective_wire: String,
-    poke: Option<usize>,
+    poke: Option<Poke>,
     interp: SettleInterpreter,
     timeout: Duration,
     /// SRD-86 viability gate — minimum WALL-CLOCK a coordinate must run before a
@@ -212,7 +224,7 @@ impl SettleEvaluator {
     /// `objective` is the phase's objective kernel (node X clone);
     /// `objective_wire` the objective output; `poke_input` the coordinate
     /// input positioned at each pulse's ordinal (typically `cycle`);
-    /// `interp` the `is_stable` engine fed the objective value.
+    /// `interp` the `stability` engine fed the objective value.
     pub fn new(
         objective: ScopeKernel,
         objective_wire: &str,
@@ -221,7 +233,7 @@ impl SettleEvaluator {
         timeout: Duration,
         min_viable: Duration,
     ) -> Self {
-        let poke = objective.program().find_input(poke_input);
+        let poke = Poke::resolve(objective.kernel(), poke_input);
         Self {
             objective,
             objective_wire: objective_wire.to_string(),
@@ -247,32 +259,45 @@ impl PulseEvaluator for SettleEvaluator {
         // Position the objective kernel at this pulse, then read it; a
         // volatile reader in its cone re-reads the latest published
         // window on every pull.
-        if let Some(idx) = self.poke {
+        if let Some(poke) = &self.poke {
             let k = &mut self.objective;
-            let coords = k.coord_count();
-            if idx < coords {
-                // A coordinate is positioned with `set_inputs`; the pulse
-                // then invalidates every output so a volatile reader
-                // re-reads (native_scope_trees.md §3, the settle pulse).
-                let mut position: Vec<u64> = (0..coords)
-                    .map(|i| k.input_value_at(i).map_or(0, |v| v.as_u64()))
-                    .collect();
-                position[idx] = self.pulses;
-                k.set_inputs(&position);
-                k.invalidate_all();
-            } else if let Err(e) = k.set_input_at(idx, Value::U64(self.pulses)) {
-                crate::diag!(
-                    crate::observer::LogLevel::Warn,
-                    "settle: the objective's poke input refused pulse {}: {e}",
-                    self.pulses
-                );
+            match poke {
+                Poke::Coordinate {
+                    position,
+                    coordinates,
+                } => {
+                    // A coordinate is positioned with `put_coordinates`; the
+                    // pulse then invalidates every output so a volatile
+                    // reader re-reads (native_scope_trees.md §3, the settle
+                    // pulse).
+                    let mut put: Vec<u64> = coordinates
+                        .iter()
+                        .map(|name| {
+                            k.input_value(name)
+                                .and_then(|v| v.try_as_u64())
+                                .unwrap_or(0)
+                        })
+                        .collect();
+                    put[*position] = self.pulses;
+                    k.put_coordinates(&put);
+                    k.invalidate_all();
+                }
+                Poke::Input(name) => {
+                    if let Err(e) = k.set_input(name, Value::U64(self.pulses)) {
+                        crate::diag!(
+                            crate::observer::LogLevel::Warn,
+                            "settle: the objective's poke input refused pulse {}: {e}",
+                            self.pulses
+                        );
+                    }
+                }
             }
         }
         let obj = objective_to_f64(&self.objective.pull(&self.objective_wire));
         // SRD-89 — a NaN objective is a windowed metric reading **no data** (an
         // empty `rate(...[W])` lookback — see `nodes::no_data_value`), distinct
         // from a real 0. HOLD on it: do not feed the stability detector (a
-        // fabricated 0 would let `is_stable` settle on the empty leading reads,
+        // fabricated 0 would let `stability` settle on the empty leading reads,
         // mis-converging the optimizer under concurrency where early windows are
         // routinely empty) and do not advance the register. The timeout still
         // bounds the wait, so a window that never produces data fails rather
@@ -290,7 +315,7 @@ impl PulseEvaluator for SettleEvaluator {
         // leading transient). At a coordinate's START the windowed objective is
         // a stable run of stale data — `rate(errors_total[W])` reads ~0 before
         // the first error registers at warmup, and at a transition it reads the
-        // PRIOR coordinate's value drifting out of the window. `is_stable`
+        // PRIOR coordinate's value drifting out of the window. `stability`
         // (which fires on `SETTLE_MIN_SAMPLES`, and whose relative margin admits
         // a slow drift as "stable") would latch that stale value, mis-converging
         // the optimizer (it keeps a saturating `concurrency` because it "saw no
@@ -359,7 +384,7 @@ fn warn_once_session_cumulative(objective: &str) -> bool {
 
 // First-push settle parameters (the SRD-86 §6 `settle:` YAML surface +
 // finer-cadence reconfiguration are deferred). Sized for the default
-// 1 s cadence and short phases: `is_stable`'s windowed median is
+// 1 s cadence and short phases: `stability`'s windowed median is
 // published every pulse regardless of the `stable` flag, so the
 // register holds a smoothed objective even before a full settle; the
 // 8-deep horizon / 4-sample warmup let a steady objective settle (and
@@ -374,7 +399,7 @@ fn warn_once_session_cumulative(objective: &str) -> bool {
 // window by the usual `window = horizon × cadence` sizing). Without it, a
 // windowed objective's leading transient — `rate(...[W])` reading ~0 before the
 // coordinate's first data lands — is itself momentarily "stable", and
-// `is_stable` (firing on `SETTLE_MIN_SAMPLES`) latches that phantom value; under
+// `stability` (firing on `SETTLE_MIN_SAMPLES`) latches that phantom value; under
 // concurrent scheduling a sub-window eval did exactly that.
 const SETTLE_MARGIN: f64 = 0.05;
 const SETTLE_MIN_SAMPLES: u64 = 4;
@@ -456,10 +481,13 @@ pub fn start_settle(
         .bind_under(parent.kernel(), &[])
         .map_err(|e| failed("objective kernel", &e))?;
 
-    let is_stable_kernel = polydat::dsl::compile::compile_polydat(&format!(
-        "extern samples: vec_f64\n(stable_value, stable) := is_stable(samples, {SETTLE_MARGIN}, \
-         {SETTLE_MIN_SAMPLES})"
-    ))
+    let is_stable_kernel = polydat::dsl::compile(
+        &format!(
+            "extern samples: vec_f64\n(stable_value, stable) := stability(samples, \
+             {SETTLE_MARGIN}, {SETTLE_MIN_SAMPLES})"
+        ),
+        &polydat::dsl::CompileOptions::default(),
+    )
     .map_err(|e| failed("is_stable kernel", &e))?;
     let interp = SettleInterpreter::new(
         is_stable_kernel,
@@ -509,13 +537,14 @@ pub fn start_settle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::interpreter_kernel;
     use crate::phase_outcome::{Disposition, Validity};
-    use polydat::dsl::compile::{compile_polydat, compile_polydat_interpreter};
 
-    /// The fixed `is_stable` engine fed the per-pulse objective value.
+    /// The fixed `stability` engine fed the per-pulse objective value.
     fn settle_interp() -> SettleInterpreter {
-        let kernel = compile_polydat(
-            "extern samples: vec_f64\n(stable_value, stable) := is_stable(samples, 0.05, 4)",
+        let kernel = polydat::dsl::compile(
+            "extern samples: vec_f64\n(stable_value, stable) := stability(samples, 0.05, 4)",
+            &polydat::dsl::CompileOptions::default(),
         )
         .expect("is_stable kernel compiles");
         SettleInterpreter::new(kernel, "samples", "stable_value", "stable", 8)
@@ -638,19 +667,18 @@ mod tests {
         // coordinates) → flagged as un-gateable. `metric_window(...)` is
         // a bounded windowed reader, and a plain objective reads nothing
         // → neither is flagged.
-        let cum = compile_polydat_interpreter(r#"obj := metric("cycles_total, phase=p", "rate")"#)
+        let cum = interpreter_kernel(r#"obj := metric("cycles_total, phase=p", "rate")"#)
             .expect("metric node compiles");
         assert!(program_reads_session_cumulative_metrics(cum.program()));
 
-        let win =
-            compile_polydat_interpreter(r#"obj := metric_window("cycles_total, phase=p", "rate")"#)
-                .expect("metric_window node compiles");
+        let win = interpreter_kernel(r#"obj := metric_window("cycles_total, phase=p", "rate")"#)
+            .expect("metric_window node compiles");
         assert!(
             !program_reads_session_cumulative_metrics(win.program()),
             "metric_window is windowed, not session-cumulative"
         );
 
-        let plain = compile_polydat_interpreter("obj := 5.0").expect("plain objective compiles");
+        let plain = interpreter_kernel("obj := 5.0").expect("plain objective compiles");
         assert!(!program_reads_session_cumulative_metrics(plain.program()));
     }
 }

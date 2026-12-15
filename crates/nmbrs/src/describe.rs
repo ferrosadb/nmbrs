@@ -955,7 +955,7 @@ fn probe_node_meta(
     // Node metadata is the interpreter's graph, so the probe compiles
     // onto it.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        polydat::dsl::compile::compile_polydat_interpreter(&source)
+        polydat::dsl::compile_interpreter(&source, &polydat::dsl::CompileOptions::default())
     }));
     match result {
         Ok(Ok(kernel)) => {
@@ -996,6 +996,7 @@ fn slot_type_label(slot: polydat::ast::SlotType) -> &'static str {
         SlotType::ConstU64 => "const u64",
         SlotType::ConstF64 => "const f64",
         SlotType::ConstStr => "const str",
+        SlotType::ConstBool => "const bool",
         SlotType::ConstVecU64 => "const [u64]",
         SlotType::ConstVecF64 => "const [f64]",
         SlotType::ConstVec => "const [T]",
@@ -1153,6 +1154,13 @@ fn describe_wiring_functions_md(path: &str) {
                             all_params.push(format!("{}: f64", p.name));
                         } else {
                             all_params.push(format!("[{}]: f64", p.name));
+                        }
+                    }
+                    polydat::ast::SlotType::ConstBool => {
+                        if p.required {
+                            all_params.push(format!("{}: bool", p.name));
+                        } else {
+                            all_params.push(format!("[{}]: bool", p.name));
                         }
                     }
                     polydat::ast::SlotType::ConstVecU64 => {

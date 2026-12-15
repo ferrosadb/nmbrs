@@ -1149,7 +1149,7 @@ phases:
     concurrency: 1
     bindings: |
       cursor row = range(0, 1000) over cursor
-      n := row
+      n := row.ordinal
     ops:
       emit:
         adapter: stdout
@@ -1184,7 +1184,7 @@ phases:
     concurrency: 1
     bindings: |
       cursor row = range(0, 1000) over cursor
-      n := row
+      n := row.ordinal
     ops:
       emit:
         adapter: stdout
@@ -1226,7 +1226,7 @@ phases:
     concurrency: 1
     bindings: |
       cursor row = range(0, 50)
-      n := row
+      n := row.ordinal
     ops:
       emit:
         adapter: stdout
@@ -1419,7 +1419,7 @@ phases:
     concurrency: 1
     bindings: |
       cursor row = range(0, 1000) over cursor
-      n := row
+      n := row.ordinal
     ops:
       emit:
         adapter: stdout

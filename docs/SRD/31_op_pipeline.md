@@ -147,8 +147,13 @@ condition name with the scope fixture and stores the returned
 `OpResult::skipped()` if falsy. The condition is invisible to the
 inner adapter — adapters see only `ctx.fields`.
 
-**Truthiness:** A value is truthy unless it is `0` (u64),
-`0.0` (f64), `false` (bool), an empty string, or `None`.
+**Truthiness:** polydat's one rule, `Value::is_truthy`, for every
+workload predicate (`if:`, `while:`, `poll.until`, stop conditions,
+`continue_if`). False are `None`, `false`, a zero number of any width,
+the strings `""`, `"0"` and `"false"`, and an empty byte string, JSON
+array, JSON object or vector; everything else is true. A comparison
+answers `Bool` (polydat 0.15). nmbrs keeps no truthiness rule of its
+own (amendment 2026-12-15).
 
 **Metrics:** `cycles_total = success + skipped + errors`.
 Skipped ops increment both `cycles_total` and `skips_total`.

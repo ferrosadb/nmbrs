@@ -513,8 +513,8 @@ phases:
     bindings: |
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       cursor row = range(0, vector_count(prebuffered))
-      id := format_u64(row, 10)
-      train_vector := vector_at(prebuffered, row)
+      id := format_u64(row.ordinal, 10)
+      train_vector := vector_at(prebuffered, row.ordinal)
       volatile now_ms := current_epoch_millis()
     metrics:
       insert_seconds:
@@ -556,9 +556,9 @@ phases:
     bindings: |
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       cursor row = range(0, vector_count(prebuffered))
-      id := format_u64(row, 10)
-      train_vector := vector_at(prebuffered, row)
-      meta := metadata_value_at(prebuffered, row)
+      id := format_u64(row.ordinal, 10)
+      train_vector := vector_at(prebuffered, row.ordinal)
+      meta := metadata_value_at(prebuffered, row.ordinal)
     ops:
       insert:
         abstract:
@@ -604,8 +604,8 @@ phases:
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       const query_counts := query_count(prebuffered)
       cursor q = until_elapsed(query_counts, min_query_ms)
-      query_vector := query_vector_at(prebuffered, q % query_counts)
-      ground_truth := neighbor_indices_at(prebuffered, q % query_counts)
+      query_vector := query_vector_at(prebuffered, q.ordinal % query_counts)
+      ground_truth := neighbor_indices_at(prebuffered, q.ordinal % query_counts)
     ops:
       select_ann:
         abstract:
@@ -635,8 +635,8 @@ phases:
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       const query_counts := query_count(prebuffered)
       cursor q = until_elapsed(query_counts, level_ms)
-      query_vector := query_vector_at(prebuffered, q % query_counts)
-      ground_truth := neighbor_indices_at(prebuffered, q % query_counts)
+      query_vector := query_vector_at(prebuffered, q.ordinal % query_counts)
+      ground_truth := neighbor_indices_at(prebuffered, q.ordinal % query_counts)
     ops:
       select_ann:
         abstract:
@@ -663,9 +663,9 @@ phases:
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       const query_counts := query_count(prebuffered)
       cursor q = until_elapsed(query_counts, min_query_ms)
-      query_vector := query_vector_at(prebuffered, q % query_counts)
-      predicate := predicate_value_at(prebuffered, q % query_counts)
-      ground_truth := filtered_neighbor_indices_at(prebuffered, q % query_counts)
+      query_vector := query_vector_at(prebuffered, q.ordinal % query_counts)
+      predicate := predicate_value_at(prebuffered, q.ordinal % query_counts)
+      ground_truth := filtered_neighbor_indices_at(prebuffered, q.ordinal % query_counts)
     ops:
       select_ann_filtered:
         abstract:
@@ -702,7 +702,7 @@ phases:
       const matching := vec_len_i32(query_ordinals)
       const shared_queries := u64_eq(query_count(prebuffered), query_count("{dataset}:{fknn_profile}"))
       cursor m = until_elapsed(matching, min_query_ms)
-      rank := m % matching
+      rank := m.ordinal % matching
       row := select_u64(shared_queries, __i64_to_u64(vec_at_i32(query_ordinals, rank)), rank)
       query_vector := query_vector_at(prebuffered, row)
       ground_truth := neighbor_indices_at(prebuffered, row)
@@ -737,7 +737,7 @@ phases:
       const query_ordinals := predicate_ordinals_of("{dataset}:{fknn_profile}", value)
       const matching := vec_len_i32(query_ordinals)
       cursor m = until_elapsed(matching, min_query_ms)
-      query := __i64_to_u64(vec_at_i32(query_ordinals, m % matching))
+      query := __i64_to_u64(vec_at_i32(query_ordinals, m.ordinal % matching))
       query_vector := query_vector_at(prebuffered, query)
       predicate := predicate_value_at(prebuffered, query)
       ground_truth := filtered_neighbor_indices_at(prebuffered, query)
@@ -804,8 +804,8 @@ phases:
     bindings: |
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       cursor row = range(0, vector_count(prebuffered))
-      id := format_u64(row, 10)
-      train_vector := vector_at(prebuffered, row)
+      id := format_u64(row.ordinal, 10)
+      train_vector := vector_at(prebuffered, row.ordinal)
     ops:
       insert:
         abstract:
@@ -846,8 +846,8 @@ phases:
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       const query_counts := query_count(prebuffered)
       cursor q = until_elapsed(query_counts, level_ms)
-      query_vector := query_vector_at(prebuffered, q % query_counts)
-      ground_truth := neighbor_indices_at(prebuffered, q % query_counts)
+      query_vector := query_vector_at(prebuffered, q.ordinal % query_counts)
+      ground_truth := neighbor_indices_at(prebuffered, q.ordinal % query_counts)
     ops:
       select_ann:
         abstract:
@@ -893,8 +893,8 @@ phases:
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       const query_counts := query_count(prebuffered)
       cursor q = until_elapsed(query_counts, min_query_ms)
-      query_vector := query_vector_at(prebuffered, q % query_counts)
-      ground_truth := neighbor_indices_at(prebuffered, q % query_counts)
+      query_vector := query_vector_at(prebuffered, q.ordinal % query_counts)
+      ground_truth := neighbor_indices_at(prebuffered, q.ordinal % query_counts)
     ops:
       select_ann:
         abstract:
@@ -919,8 +919,8 @@ phases:
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       const query_counts := query_count(prebuffered)
       cursor q = until_elapsed(query_counts, min_query_ms)
-      query_vector := query_vector_at(prebuffered, q % query_counts)
-      ground_truth := neighbor_indices_at(prebuffered, q % query_counts)
+      query_vector := query_vector_at(prebuffered, q.ordinal % query_counts)
+      ground_truth := neighbor_indices_at(prebuffered, q.ordinal % query_counts)
     ops:
       select_ann:
         abstract:
@@ -987,8 +987,8 @@ phases:
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       const query_counts := query_count(prebuffered)
       cursor q = until_elapsed(query_counts, churn_ms)
-      query_vector := query_vector_at(prebuffered, q % query_counts)
-      ground_truth := neighbor_indices_at(prebuffered, q % query_counts)
+      query_vector := query_vector_at(prebuffered, q.ordinal % query_counts)
+      ground_truth := neighbor_indices_at(prebuffered, q.ordinal % query_counts)
     ops:
       select_ann:
         abstract:

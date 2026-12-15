@@ -81,10 +81,17 @@ pub struct ActivityConfig {
     pub tries_backoff: Option<nmbrs_workload::model::BackoffSpec>,
     /// Maximum number of ops within a stanza that execute concurrently.
     pub stanza_concurrency: usize,
-    /// Source factory for data-driven phases. When present, fibers pull
-    /// from this source instead of the cycle counter. Each fiber creates
-    /// its own reader via `create_reader()`.
+    /// Source factory for data-driven phases: the driving cursor's
+    /// (SRD 22, amendment 2026-12-15, C4). When present, fibers pull
+    /// from this source instead of the cycle counter, and each item's
+    /// ordinal is written into the cursor's `__ordinal` input. Each
+    /// fiber creates its own reader via `create_reader()`.
     pub source_factory: Option<Arc<dyn polydat::iteration::source::DataSourceFactory>>,
+    /// The phase's other targeted cursors (C3), in declaration order:
+    /// each fiber reads each one's source beside the driving cursor's,
+    /// one item per dispatched row, and the phase completes when any of
+    /// them is exhausted.
+    pub other_cursors: Vec<crate::cursor_sources::CursorFactory>,
     /// Suppress the inline stderr progress line (TUI handles
     /// display). Wrapped in `Arc<AtomicBool>` so the runner can
     /// flip it at runtime — when the user dismisses the TUI
@@ -180,6 +187,7 @@ impl Default for ActivityConfig {
             tries_backoff: None,
             stanza_concurrency: 1,
             source_factory: None,
+            other_cursors: Vec::new(),
             suppress_status_line: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             status_metrics: Vec::new(),
             phase_labels: String::new(),
@@ -1088,7 +1096,7 @@ pub struct PhasePollContext {
     /// resolves [`crate::wrappers::condition::UNTIL_BINDING`] through
     /// `CycleWires` over the per-fiber kernel — the same call an op-level
     /// `poll:` makes — and ends the loop when it reads truthy per
-    /// [`crate::wrappers::condition::is_truthy`]. `lookup` would not do: the
+    /// `Value::is_truthy`. `lookup` would not do: the
     /// predicate is a DYNAMIC binding fed by per-iteration capture writes, so
     /// it has to be pulled or it returns the last-evaluated value forever.
     pub kernel: Arc<crate::scope_kernel::ScopeKernel>,
@@ -4297,6 +4305,32 @@ async fn executor_task(
     // through `fiber.cycle_wires(template_idx)`.
     fiber.attach(&ops);
 
+    // The phase's cursors (SRD 22, amendment 2026-12-15): the driving
+    // cursor's source is `activity.source_factory`, whose items' ordinals
+    // `set_source_item` writes; each other targeted cursor has a reader of
+    // its own here, from which every op's run reserves its rows.
+    let mut cursor_names: Vec<String> = activity
+        .config
+        .source_factory
+        .as_ref()
+        .map(|f| f.schema().name.clone())
+        .into_iter()
+        .collect();
+    cursor_names.extend(activity.config.other_cursors.iter().map(|c| c.name.clone()));
+    fiber.bind_cursors(cursor_names);
+    let other_readers_of =
+        |activity: &Activity| -> Vec<Box<dyn polydat::iteration::source::DataSource>> {
+            activity
+                .config
+                .other_cursors
+                .iter()
+                .map(|c| c.factory.create_reader())
+                .collect()
+        };
+    let mut other_readers = other_readers_of(&activity);
+    // Set when another targeted cursor runs out: the phase is complete.
+    let mut other_cursor_exhausted = false;
+
     // Create per-fiber source reader (used for all phases).
     // Source-declared phases will eventually use the advancer model,
     // but for now all phases go through the source reader.
@@ -4316,6 +4350,9 @@ async fn executor_task(
         if fiber_stop.load(std::sync::atomic::Ordering::Acquire) {
             break;
         } // per-fiber scale-down (distinct)
+        if other_cursor_exhausted {
+            break;
+        } // another targeted cursor ran out: the phase is complete (C3)
 
         // Phase 1: RESERVE — CAS on shared cursor, instantaneous.
         // Acquires one stanza's worth of ordinals. This is the only
@@ -4563,6 +4600,12 @@ async fn executor_task(
                             .store(true, std::sync::atomic::Ordering::Relaxed);
                         break;
                     }
+                    // Every targeted cursor's source rewinds with the
+                    // driving one (SRD 22, amendment 2026-12-15).
+                    for other in &activity.config.other_cursors {
+                        other.factory.rewind_for_poll();
+                    }
+                    other_readers = other_readers_of(&activity);
                     source =
                         CursorSource::new(activity.source_factory.create_reader(), stanza_stride);
                     continue;
@@ -4605,6 +4648,25 @@ async fn executor_task(
             if activity.stopped() {
                 break;
             } // SRD-92 Step 0: one stop view
+
+            // The other targeted cursors advance one item per row of the
+            // op's run (C3, C5). A cursor with no row left completes the
+            // phase; one that fills only part of the run truncates it.
+            let mut run_len = run_len;
+            if !other_readers.is_empty() {
+                match crate::cursor_ordinals::reserve_rows(&mut other_readers, run_len) {
+                    Some(ordinals) => {
+                        run_len = run_len.min(ordinals.first().map_or(run_len, Vec::len));
+                        fiber.set_cursor_rows(crate::cursor_ordinals::CursorRows::new(
+                            cycle, ordinals,
+                        ));
+                    }
+                    None => {
+                        other_cursor_exhausted = true;
+                        break;
+                    }
+                }
+            }
 
             // Mark op as active from render through result join.
             // "Active" means this fiber is working on an op — resolving
@@ -5343,7 +5405,7 @@ mod tests {
             vec![WireRef::input("cycle")],
         );
         asm.add_output("id", WireRef::node("id"));
-        asm.compile().unwrap().into()
+        asm.compile_interpreter().unwrap().into()
     }
 
     #[tokio::test]

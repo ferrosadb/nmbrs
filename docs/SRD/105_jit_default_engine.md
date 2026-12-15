@@ -180,10 +180,11 @@ Implemented (Push 2) at two levels:
   real binary under `jit=off` and `jit=force` and byte-compares the
   op output, covering op-template synthesis, scope chains, and the
   dispenser path.
-- **Panic parity** — `is_positive` violations carry the configured
+- **Panic parity** — `assert_positive` (`is_positive` through polydat
+  0.14) violations carry the configured
   predicate name through the JIT fail extern ((ptr, len) into the
   node's meta const, node kept alive by the kernel), so the cone
-  message matches the interpreter's `is_positive({name}): …` format
+  message matches the interpreter's `assert_positive({name}): …` format
   exactly; asserted by `violation_message_parity_between_engines`.
 
 > **REMOVED 2026-09-15 — the `jit=` session param no longer exists.**

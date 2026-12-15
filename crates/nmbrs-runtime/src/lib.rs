@@ -81,6 +81,8 @@ pub(crate) mod child_source;
 mod comprehension_checks;
 pub mod concurrent;
 pub mod control_catalog;
+mod cursor_ordinals;
+pub mod cursor_sources;
 pub(crate) mod daemon_pool;
 /// Boolean `NMBRS_DEBUG_*` developer switches.
 pub mod debug_env;
@@ -92,6 +94,7 @@ pub(crate) mod executor;
 pub mod fiber_engine;
 pub(crate) mod fiber_pool;
 pub mod fixture;
+mod inferred_inputs;
 /// Lifecycle event vocabulary: the kind-tag [`lifecycle::EventType`]
 /// and its [`lifecycle::SubjectKind`], shared by the readout
 /// binder and the checkpoint log.
@@ -121,6 +124,7 @@ pub mod phase_outcome;
 /// SRD-71 P3 phase-scoped CLI parameter overrides
 /// (`<phase-pattern>.<param>=<value>`).
 pub(crate) mod phase_params;
+pub mod polydat_audit;
 pub mod polydat_nodes;
 pub(crate) mod profiler;
 pub(crate) mod readout_context;
@@ -166,6 +170,15 @@ pub mod wrappers;
 /// phase's status line itself (the module otherwise stays crate-private).
 pub use readout_context::{build_inline_refresh_context, is_internal_counter};
 pub mod report_anchor;
+
+/// The interpreter kernel of `source` under default compile options:
+/// the kernel a unit test builds a scope or drives wires over.
+#[cfg(test)]
+pub(crate) fn interpreter_kernel(
+    source: &str,
+) -> Result<polydat::kernel::PolydatKernel, polydat::KernelError> {
+    polydat::dsl::compile_interpreter(source, &polydat::dsl::CompileOptions::default())
+}
 
 /// A scratch-name suffix unique across parallel tests and processes:
 /// parallel tests can read the same clock tick, so the pid and a

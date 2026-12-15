@@ -102,7 +102,7 @@ impl OpDispenser for ConditionalDispenser {
             // the cycle's ResolvedPulls. Adapter never sees the
             // condition — it's not in fields, so no strip step.
             let value = ctx.pulls.get(self.condition_handle);
-            if !crate::wrappers::condition::is_truthy(value) {
+            if !value.is_truthy() {
                 self.metrics.skips_total.inc();
                 return Ok(OpResult::skipped());
             }

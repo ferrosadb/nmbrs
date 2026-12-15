@@ -67,6 +67,10 @@ pub fn estimate_value_size(v: &Value) -> u64 {
         Value::VecF16(s) => VAR_PREFIX + (s.len() as u64) * 2,
         Value::VecI16(s) => VAR_PREFIX + (s.len() as u64) * 2,
         Value::VecI8(s) => VAR_PREFIX + (s.len() as u64),
+        Value::VecU64(s) => VAR_PREFIX + (s.len() as u64) * 8,
+        Value::VecBool(s) => VAR_PREFIX + (s.len() as u64),
+        // A list of text: each element is length-prefixed text.
+        Value::VecStr(s) => VAR_PREFIX + s.iter().map(|e| VAR_PREFIX + e.len() as u64).sum::<u64>(),
         // Reflected protocol values (uuid, inet, timestamp, …) and
         // type-erased resource handles (never bound as a column, but
         // handled for exhaustiveness): a small conservative constant,
@@ -407,12 +411,14 @@ mod tests {
 
     #[test]
     fn characterize_row_size_evaluates_wires_at_coord_zero() {
-        use polydat::dsl::compile::compile_polydat_interpreter;
         // A coord-driven output: at cursor offset 0, `val` = 0 * 8 = 0.
         // The probe must set the coord to 0 and pull `val` through the
         // same wire surface the batch dispenser uses at execute time.
-        let kernel = compile_polydat_interpreter("input cycle: u64\nval := cycle * 8\n")
-            .expect("compile probe program");
+        let kernel = polydat::dsl::compile_interpreter(
+            "input cycle: u64\nval := cycle * 8\n",
+            &polydat::dsl::CompileOptions::default(),
+        )
+        .expect("compile probe program");
         // One bind name → a single U64 → 8 bytes (bigint wire width)
         // plus the per-mutation overhead every row carries.
         assert_eq!(

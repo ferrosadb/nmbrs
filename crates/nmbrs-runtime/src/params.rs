@@ -32,12 +32,13 @@
 //!
 //! ## Type detection
 //!
-//! Since workload params arrive as strings, we infer Polydat types
-//! the same way the legacy [`crate::scope::format_workload_param_as_polydat_literal`]
-//! does:
+//! Since workload params arrive as strings, each is written as the
+//! literal [`crate::scope_synth::format_workload_param_as_polydat_literal`]
+//! gives it, and its type is the type polydat gives that literal:
 //!
 //! - Integer-parseable → `u64`
 //! - Float-parseable → `f64`
+//! - An array literal `[…]` → a typed list (`vec_f64`, `vec_u64`, …)
 //! - Anything else, `"true"` / `"false"` included → `str` (with
 //!   proper quote / escape handling)
 //!
@@ -113,109 +114,14 @@ pub fn render_workload_params_source(params: &HashMap<String, String>) -> String
     let mut out = String::new();
     for name in keys {
         let value = &params[name];
-        let literal = format_value_as_polydat_literal(value);
+        // One rule for every workload param written into a program
+        // (`set:` block bindings and per-scope param bindings use a
+        // different classifier: an outer scope exists there, so the
+        // operator can intend a wire reference).
+        let literal = crate::scope_synth::format_workload_param_as_polydat_literal(value);
         out.push_str(&format!("const {name} := {literal}\n"));
     }
     out
-}
-
-/// Format a workload-ROOT-param string as a Polydat literal.
-///
-/// Workload-root params have NO outer scope to reference, so
-/// bare identifier-shaped tokens lower to polydat STRING
-/// LITERALS (the legacy behavior) rather than wire references.
-/// The new array / quoted-string / numeric paths still apply.
-///
-/// `set:` block bindings (in `crates/nmbrs-workload/src/parse.rs`) AND
-/// per-scope param bindings (in `scope::add_param_binding`)
-/// use a DIFFERENT classifier — at those sites the operator
-/// CAN intend a wire reference because an outer scope exists.
-///
-/// Surface here:
-///
-/// - Bare U64 / F64 / Bool literals → emit as-is
-/// - Polydat-quoted string `"…"` → emit as-is (the YAML carrier
-///   was `'"value"'`; the polydat-syntax quotes survived)
-/// - Polydat array literal `[…]` → emit as-is (a YAML array
-///   value flattened through `format_jval_as_polydat_literal`)
-/// - Anything else (including bare-identifier-shaped tokens) →
-///   wrap as Polydat string literal, escaping `\` and `"`
-fn format_value_as_polydat_literal(value: &str) -> String {
-    let trimmed = value.trim();
-    if trimmed.parse::<u64>().is_ok() || trimmed.parse::<f64>().is_ok() {
-        return trimmed.to_string();
-    }
-    if is_polydat_quoted_string(trimmed) || is_polydat_array_literal(trimmed) {
-        return trimmed.to_string();
-    }
-    // Bare `true` / `false` AND anything else fall through to
-    // quoted-string. Polydat's lexer has no boolean token kind,
-    // so a workload param value of `flag_t: true` lowers to
-    // `const flag_t := "true"` (a Str) — downstream consumers
-    // can `str_eq(flag_t, "true")` if they need a boolean
-    // comparison. This is the legacy workload-root behavior;
-    // the `set:` block parser (which IS in a polydat-aware
-    // scope context) handles bool literals differently.
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
-}
-
-fn is_polydat_quoted_string(s: &str) -> bool {
-    if s.len() < 2 {
-        return false;
-    }
-    if !s.starts_with('"') || !s.ends_with('"') {
-        return false;
-    }
-    let bytes = s.as_bytes();
-    let mut i = 1;
-    let last = bytes.len() - 1;
-    while i < last {
-        if bytes[i] == b'\\' {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'"' {
-            return false;
-        }
-        i += 1;
-    }
-    true
-}
-
-fn is_polydat_array_literal(s: &str) -> bool {
-    if !s.starts_with('[') || !s.ends_with(']') {
-        return false;
-    }
-    let mut depth: i32 = 0;
-    let mut in_string = false;
-    let mut escape = false;
-    for c in s.chars() {
-        if escape {
-            escape = false;
-            continue;
-        }
-        if in_string {
-            if c == '\\' {
-                escape = true;
-            } else if c == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match c {
-            '"' => in_string = true,
-            '[' => depth += 1,
-            ']' => {
-                depth -= 1;
-                if depth < 0 {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-    }
-    depth == 0
 }
 
 #[cfg(test)]
@@ -260,8 +166,7 @@ mod tests {
         ]));
         // Sorted by name: count, dataset, k_values, ratio, strict.
         // Numbers pass through as bare literals; booleans round-
-        // trip as quoted strings because Polydat has no bool token kind
-        // (a bare `true` would parse as an identifier).
+        // trip as quoted strings: a workload param is text.
         let expected = "const count := 100\n\
                         const dataset := \"example\"\n\
                         const k_values := \"1,10\"\n\
@@ -344,12 +249,9 @@ mod tests {
 
     #[test]
     fn boolean_values_emit_quoted_strings() {
-        // Polydat's lexer has no boolean token kind, so bare `true` /
-        // `false` would parse as identifiers (wire references)
-        // and fail kernel compilation. The formatter therefore
-        // emits boolean-looking strings as quoted string
-        // literals; downstream consumers that need a real
-        // boolean comparison can `str_eq(x, "true")`.
+        // A workload param is text, so boolean-looking values are
+        // emitted as quoted string literals; downstream consumers
+        // that need a boolean comparison can `str_eq(x, "true")`.
         let src = render_workload_params_source(&h(&[("flag_t", "true"), ("flag_f", "false")]));
         assert!(src.contains("const flag_f := \"false\"\n"));
         assert!(src.contains("const flag_t := \"true\"\n"));

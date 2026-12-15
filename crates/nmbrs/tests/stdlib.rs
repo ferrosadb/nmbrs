@@ -164,7 +164,7 @@ fn stdlib_comparison_ops() {
     assert!(ok, "scenario failed: {stderr}");
     assert_eq!(
         first_line(&stdout, "lib/cmp "),
-        "lib/cmp eq=0 ne=1 lt=0 gt=1 lte=0 gte=1"
+        "lib/cmp eq=false ne=true lt=false gt=true lte=false gte=true"
     );
 }
 
@@ -205,12 +205,12 @@ fn stdlib_format_u64_bases() {
 #[test]
 fn stdlib_hash_chain() {
     // hash(0) twice → equal; hash(0) ≠ hash(1).
-    // Bools render as 0/1 in interpolated stdout.
+    // A comparison is a bool, rendered `true`/`false`.
     let (stdout, stderr, ok) = run_scenario("hash_chain");
     assert!(ok, "scenario failed: {stderr}");
     assert_eq!(
         first_line(&stdout, "lib/hash "),
-        "lib/hash eq=1 same=0 diff=1"
+        "lib/hash eq=true same=0 diff=true"
     );
 }
 
@@ -313,7 +313,7 @@ fn stdlib_probability_unit_interval() {
     assert!(ok, "scenario failed: {stderr}");
     assert_eq!(
         first_line(&stdout, "lib/unit_interval "),
-        "lib/unit_interval in_unit=1 non_neg=1"
+        "lib/unit_interval in_unit=true non_neg=true"
     );
 }
 
@@ -323,18 +323,18 @@ fn stdlib_distribution_uniform() {
     assert!(ok, "scenario failed: {stderr}");
     assert_eq!(
         first_line(&stdout, "lib/dist_uniform "),
-        "lib/dist_uniform ge_lo=1 lt_hi=1"
+        "lib/dist_uniform ge_lo=true lt_hi=true"
     );
 }
 
 #[test]
 fn stdlib_fair_coin_flip() {
-    // fair_coin yields 0 or 1; `heads | tails` is always true (1).
+    // fair_coin yields a bool; `heads | tails` is always true.
     let (stdout, stderr, ok) = run_scenario("fair_coin_flip");
     assert!(ok, "scenario failed: {stderr}");
     assert_eq!(
         first_line(&stdout, "lib/fair_coin "),
-        "lib/fair_coin one_of_two=1"
+        "lib/fair_coin one_of_two=true"
     );
 }
 
@@ -348,7 +348,7 @@ fn stdlib_weighted_strings() {
     assert!(ok, "scenario failed: {stderr}");
     assert_eq!(
         first_line(&stdout, "lib/weighted_strings "),
-        "lib/weighted_strings is_known=1"
+        "lib/weighted_strings is_known=true"
     );
 }
 
@@ -358,7 +358,7 @@ fn stdlib_weighted_u64() {
     assert!(ok, "scenario failed: {stderr}");
     assert_eq!(
         first_line(&stdout, "lib/weighted_u64 "),
-        "lib/weighted_u64 is_known=1"
+        "lib/weighted_u64 is_known=true"
     );
 }
 
@@ -401,7 +401,10 @@ fn stdlib_lerp_and_clamp() {
 fn stdlib_noise_perlin_2d() {
     let (stdout, stderr, ok) = run_scenario("noise_perlin_2d");
     assert!(ok, "scenario failed: {stderr}");
-    assert_eq!(first_line(&stdout, "lib/perlin "), "lib/perlin in_range=1");
+    assert_eq!(
+        first_line(&stdout, "lib/perlin "),
+        "lib/perlin in_range=true"
+    );
 }
 
 // ─────────────────────────────────────────────────────────────────

@@ -40,7 +40,9 @@ use crate::phase_outcome::Outcome;
 /// its inputs are written; each pull re-evaluates its volatile cone.
 pub struct ScopedPredicate {
     kernel: ScopeKernel,
-    output: usize,
+    output: String,
+    /// The output's declared type, by which its truthiness is read.
+    output_type: polydat::ast::PortType,
 }
 
 impl ScopedPredicate {
@@ -53,14 +55,18 @@ impl ScopedPredicate {
                 output,
                 matter.into_statements(),
                 Default::default(),
-            ),
+            )
+            .reads_only(),
         )
         .map_err(|e| format!("scoped-expr subscope: {e}"))?;
-        let output = kernel
-            .program()
-            .output_index(output)
+        let output_type = kernel
+            .output_type(output)
             .ok_or_else(|| format!("scoped-expr: no output `{output}`"))?;
-        Ok(Self { kernel, output })
+        Ok(Self {
+            kernel,
+            output: output.to_string(),
+            output_type,
+        })
     }
 
     /// The kernel whose inputs are written before an evaluation.
@@ -70,17 +76,14 @@ impl ScopedPredicate {
 
     /// The expression's value now.
     pub fn eval(&mut self) -> Value {
-        self.kernel.pull_at(self.output)
+        self.kernel.pull(&self.output)
     }
 
-    /// The expression's truthiness: polydat comparisons and `&&` / `||`
-    /// yield `U64` `0/1`, so non-zero is true.
+    /// The expression's truthiness, by polydat's one rule
+    /// (`Value::is_truthy_as` the output's declared type): a comparison
+    /// answers `Bool`, and a value with no answer (`None`) is false.
     pub fn is_true(&mut self) -> bool {
-        match self.eval() {
-            Value::Bool(b) => b,
-            Value::F64(v) => v != 0.0,
-            v => v.as_u64() != 0,
-        }
+        self.eval().is_truthy_as(self.output_type)
     }
 }
 
@@ -233,14 +236,14 @@ impl RuntimeState {
 
     /// Inject this snapshot into a predicate kernel: for each runtime-
     /// state wire the program declares as an input, write the current
-    /// value. Wires the predicate doesn't reference are absent
-    /// (`input_index` → `None`) and skipped; a refused write on a
+    /// value. Wires the predicate doesn't reference are absent (no
+    /// input of the name) and skipped; a refused write on a
     /// mis-declared extern is swallowed (the step-2 predicate compile
     /// declares the externs with matching types).
     pub fn inject_into(&self, ctx: &mut dyn polydat::Kernel) {
         for (name, value) in self.wires() {
-            if let Some(idx) = ctx.input_index(name) {
-                let _ = ctx.set_input_at(idx, value);
+            if ctx.input_port_type(name).is_some() {
+                let _ = ctx.set_input(name, value);
             }
         }
     }
@@ -320,6 +323,9 @@ pub fn compile_stop_condition(
         wire::CHILDREN_FAILED,
         wire::CHILDREN_DONE,
     ];
+    // A name that is neither stays undeclared: the predicate is built
+    // under the phase scope, which polydat refuses it against unless the
+    // phase has it, naming the nearest name.
     let cells = phase_kernel.cells_in_scope();
     for referenced in polydat::dsl::refs::referenced_names(when) {
         if CANONICAL.contains(&referenced.as_str()) {
@@ -358,17 +364,17 @@ pub fn compile_continue_if(
 ) -> Result<Arc<ScopeKernel>, String> {
     let mut source = String::new();
     for (name, value) in coords {
-        source.push_str(&format!(
-            "extern {name}: {}\n",
-            value.port_type().to_keyword()
-        ));
+        let Some(ty) = value.port_type() else {
+            return Err(format!(
+                "continue_if predicate `{when}`: coordinate `{name}` has no value"
+            ));
+        };
+        source.push_str(&format!("extern {name}: {}\n", ty.to_keyword()));
     }
     source.push_str(&format!("__continue_if := {when}"));
-    let options = polydat::dsl::compile::CompileOptions {
-        required_outputs: vec!["__continue_if".to_string()],
-        strict,
-        ..Default::default()
-    };
+    let options = polydat::dsl::CompileOptions::default()
+        .keep_outputs(["__continue_if"])
+        .strict(strict);
     crate::bindings::compile_scope_kernel(&source, &options)
         .map(Arc::new)
         .map_err(|e| format!("continue_if predicate `{when}`: {e}"))
@@ -393,11 +399,9 @@ pub fn eval_continue_if(
     let mut kernel = gate_canonical
         .bind_under(parent.kernel(), bindings)
         .map_err(|e| format!("continue_if: {e}"))?;
-    let pulled = kernel.pull("__continue_if");
-    Ok(match pulled {
-        Value::Bool(b) => b,
-        other => other.as_u64() != 0,
-    })
+    // polydat's one truthiness rule: a gate with no answer (`None`) is
+    // false, and halts the sweep.
+    Ok(kernel.pull("__continue_if").is_truthy())
 }
 
 /// A declared stop condition resolved to its predicate text and its
@@ -661,18 +665,14 @@ mod tests {
         // ...a daemon-style write through the ROOT cell trips it
         // WITHOUT rebinding. A detached extern (default 0) would stay
         // false forever — the silent-disarm failure this test pins.
-        let idx = root
-            .program()
-            .find_input("recent_result_failures")
-            .expect("root input slot for the shared wire");
-        root.set_input_at(idx, polydat::ast::Value::F64(150.0))
+        root.set_input("recent_result_failures", polydat::ast::Value::F64(150.0))
             .expect("write the shared cell");
         assert!(
             state.trips(&mut cond),
             "predicate must read the LIVE shared cell (150 >= 100, ratio floor 0)"
         );
         // And back down: no latch.
-        root.set_input_at(idx, polydat::ast::Value::F64(0.0))
+        root.set_input("recent_result_failures", polydat::ast::Value::F64(0.0))
             .expect("write the shared cell");
         assert!(!state.trips(&mut cond), "cell reset must un-trip");
 
@@ -753,8 +753,7 @@ mod tests {
             extern cycles_total: u64 = 0\n\
             extern result_failure: u64 = 0\n\
             volatile sum := cycles_total + result_failure";
-        let mut k =
-            polydat::dsl::compile_polydat_interpreter(src).expect("compile predicate kernel");
+        let mut k = crate::interpreter_kernel(src).expect("compile predicate kernel");
 
         RuntimeState {
             cycles_total: 10,

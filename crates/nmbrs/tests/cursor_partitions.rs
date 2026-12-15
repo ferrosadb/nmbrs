@@ -136,6 +136,30 @@ fn cursor_partitions_form1_literal_ordinals() {
 }
 
 #[test]
+fn a_literal_range_walks_from_its_start() {
+    let (stdout, stderr, ok) = run_scenario("range_start_literal", &[]);
+    assert!(ok, "scenario failed: {stderr}");
+    assert_eq!(
+        lines_with_prefix(&stdout, "cp/start "),
+        (500..504)
+            .map(|o| format!("cp/start ord={o}"))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_partition_of_a_range_walks_its_positions_after_the_start() {
+    let (stdout, stderr, ok) = run_scenario("range_start_partitioned", &[]);
+    assert!(ok, "scenario failed: {stderr}");
+    assert_eq!(
+        lines_with_prefix(&stdout, "cp/start "),
+        (502..505)
+            .map(|o| format!("cp/start ord={o}"))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn cursor_partitions_form1_mixed_literal_then_pct() {
     // `over "100..50%"` — literal start, percentage end.
     let (stdout, stderr, ok) = run_scenario("form1_mixed_literal_then_pct", &[]);

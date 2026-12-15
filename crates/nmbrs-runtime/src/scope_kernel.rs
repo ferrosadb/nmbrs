@@ -13,9 +13,11 @@
 //! bound under it with `bind_under` / `instantiate_under`.
 //!
 //! The running kernel is on [`crate::fiber_engine::fiber_engine`] when the
-//! engine's image lists the program's inputs and outputs in the same
-//! order (so an index resolved on the program drives it), and on the
-//! interpreter otherwise.
+//! engine's image has the program's inputs and listed outputs
+//! (`fiber_engine::agrees`), and on the interpreter otherwise. A child
+//! scope reads its parent's names, and polydat refuses one it reads that
+//! neither declares; the first scope to take coordinates infers them from
+//! its body (`crate::inferred_inputs`).
 
 use std::sync::Arc;
 
@@ -113,13 +115,22 @@ impl ScopeKernel {
             inherited_outputs,
             options,
             result_bindings,
+            infers_coordinates,
         } = matter;
         let strict = options.strict;
+        // The first scope to take coordinates infers them from the names
+        // its body reads, as a top-level program does; polydat refuses
+        // any other name a module reads and nothing declares. Strict mode
+        // infers nothing: every input is declared.
+        let infer = infers_coordinates
+            && !strict
+            && crate::inferred_inputs::infers_coordinates(parent, &body);
         let mut builder: SubcontextBuilder<RootMarker> = SubcontextBuilder::under(parent);
         builder
             .context(SourceContext::new(label.clone()))
             .mark_inherited_outputs(inherited_outputs)
             .with_compile_options(options)
+            .infer_coordinates(infer)
             .body(if strict {
                 declare_chain_coordinates(parent, body)
             } else {
@@ -245,8 +256,8 @@ impl ScopeKernel {
     /// scope's state is undisturbed: [`Self::lookup`] first, then a pull.
     pub fn pull_value(&self, name: &str) -> Option<Value> {
         self.lookup(name).or_else(|| {
-            let idx = self.program.output_index(name)?;
-            Some(self.kernel.fork().pull_at(idx))
+            self.kernel.output_type(name)?;
+            Some(self.kernel.fork().pull(name))
         })
     }
 
@@ -260,7 +271,7 @@ impl ScopeKernel {
             .into_iter()
             .enumerate()
             .filter(|(i, _)| self.program.input_kind(*i) != Some(polydat::kernel::InputKind::Const))
-            .filter_map(|(i, name)| match self.kernel.input_value_at(i) {
+            .filter_map(|(_, name)| match self.kernel.input_value(&name) {
                 Some(Value::None) | None => None,
                 Some(value) => Some((name, value)),
             })
@@ -281,11 +292,11 @@ impl ScopeKernel {
                     .iter()
                     .find(|c| c.name == *name)
                     .map_or(*name, |c| c.source.as_str());
-                let Some(idx) = self.program.output_index(own) else {
+                if self.kernel.output_type(own).is_none() {
                     return false;
-                };
+                }
                 let probe = probe.get_or_insert_with(|| self.kernel.fork());
-                matches!(probe.pull_at(idx), Value::None)
+                matches!(probe.pull(own), Value::None)
             })
             .map(str::to_string)
             .collect()
@@ -318,8 +329,8 @@ impl IntoSharedScope for PolydatKernel {
 }
 
 impl Lookup for ScopeKernel {
-    fn lookup(&self, name: &str) -> Option<Value> {
-        ScopeKernel::lookup(self, name)
+    fn lookup_declared(&self, name: &str) -> Option<polydat::derive_support::DeclaredValue> {
+        KernelLookup::new(self.kernel.as_ref()).lookup_declared(name)
     }
 
     fn ledger(&self) -> &Arc<polydat::kernel::CompileLedger> {
@@ -337,9 +348,15 @@ pub struct SourceMatter {
     /// Outputs the scope re-emits from its parent rather than declares.
     pub inherited_outputs: Vec<String>,
     /// Compile options.
-    pub options: polydat::kernel::subcontext::CompileOptions,
+    pub options: polydat::dsl::CompileOptions,
     /// `result:` bindings, when the scope has any.
     pub result_bindings: Option<String>,
+    /// Whether the scope takes coordinates of its own when its parent has
+    /// none and its body declares no `input`: the names its body reads
+    /// that nothing declares, as a top-level program's are
+    /// (`crate::inferred_inputs`). A scope that
+    /// only reads its parent's names, such as a predicate, takes none.
+    pub infers_coordinates: bool,
 }
 
 impl SourceMatter {
@@ -347,7 +364,7 @@ impl SourceMatter {
     pub fn source(
         label: impl Into<String>,
         source: impl Into<String>,
-        options: polydat::kernel::subcontext::CompileOptions,
+        options: polydat::dsl::CompileOptions,
     ) -> Self {
         Self {
             label: label.into(),
@@ -355,6 +372,7 @@ impl SourceMatter {
             inherited_outputs: Vec::new(),
             options,
             result_bindings: None,
+            infers_coordinates: true,
         }
     }
 
@@ -362,7 +380,7 @@ impl SourceMatter {
     pub fn statements(
         label: impl Into<String>,
         statements: Vec<polydat::dsl::ast::Statement>,
-        options: polydat::kernel::subcontext::CompileOptions,
+        options: polydat::dsl::CompileOptions,
     ) -> Self {
         Self {
             label: label.into(),
@@ -370,6 +388,7 @@ impl SourceMatter {
             inherited_outputs: Vec::new(),
             options,
             result_bindings: None,
+            infers_coordinates: true,
         }
     }
 
@@ -382,6 +401,14 @@ impl SourceMatter {
     /// Attach `result:` bindings.
     pub fn results(mut self, source: impl Into<String>) -> Self {
         self.result_bindings = Some(source.into());
+        self
+    }
+
+    /// A scope that reads only its parent's names and takes no
+    /// coordinates of its own: a name it reads that the parent lacks is
+    /// refused, whatever coordinates the parent has.
+    pub fn reads_only(mut self) -> Self {
+        self.infers_coordinates = false;
         self
     }
 }

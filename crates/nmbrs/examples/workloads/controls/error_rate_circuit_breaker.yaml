@@ -36,7 +36,7 @@
 #      and explicit parens (`&` binds above `>`), exactly as a `poll:
 #      until:` predicate does.
 #
-# testkit injects errors deterministically (`xxh3(cycle) < rate`), so both
+# testkit injects errors deterministically (`xxhash3(cycle) < rate`), so both
 # outcomes are reproducible with NO database / dataset:
 #   default scenario `steady`   — 0.1% Timeouts → under budget → COMPLETES
 #                                  (a few WARN lines: the errors are

@@ -35,6 +35,7 @@
 
 pub mod contract;
 pub mod phase_pulse;
+mod poke;
 pub mod servo;
 pub mod settle;
 

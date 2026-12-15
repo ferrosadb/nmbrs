@@ -46,7 +46,7 @@ pub fn require_rows_follow_the_cursor(
         let Some(index) = inputs.iter().position(|input| input == name) else {
             continue;
         };
-        if index >= coordinates && kernel.input_is_cell_bound(index) {
+        if index >= coordinates && kernel.input_is_cell_bound(name) == Some(true) {
             return Err(format!(
                 "op '{op}': `{name}` reaches this batched op from its phase one cycle at a \
                  time, so every row of a batch would bind the same value. {advice}"
@@ -65,7 +65,13 @@ pub fn require_rows_follow_the_cursor(
 #[cfg(test)]
 mod tests {
     use super::require_rows_follow_the_cursor;
-    use polydat::dsl::compile::compile_polydat_interpreter;
+
+    /// The interpreter kernel of `source` under default compile options.
+    fn interpreter_kernel(
+        source: &str,
+    ) -> Result<polydat::kernel::PolydatKernel, polydat::KernelError> {
+        polydat::dsl::compile_interpreter(source, &polydat::dsl::CompileOptions::default())
+    }
 
     fn names(names: &[&str]) -> Vec<String> {
         names.iter().map(|name| name.to_string()).collect()
@@ -75,13 +81,14 @@ mod tests {
     /// over it reads a different row at each position.
     #[test]
     fn a_kernel_that_computes_its_rows_is_accepted() {
-        let program = compile_polydat_interpreter(
+        let program = interpreter_kernel(
             "input row: u64\n\
              extern table: str = \"t\"\n\
              id := row + 1\n",
         )
         .expect("compiles")
-        .into_program();
+        .program()
+        .clone();
         let kernel = polydat::KernelProgram::create_kernel(program);
         require_rows_follow_the_cursor("insert", &*kernel, &names(&["id", "row"]))
             .expect("rows follow the cursor");
@@ -92,19 +99,21 @@ mod tests {
     /// row, and is refused naming the value.
     #[test]
     fn a_value_supplied_by_the_phase_per_cycle_is_refused() {
-        let phase = compile_polydat_interpreter(
+        let phase = interpreter_kernel(
             "input row: u64\n\
              id := row + 1\n",
         )
         .expect("the phase compiles")
-        .into_program();
+        .program()
+        .clone();
         let phase = polydat::KernelProgram::create_kernel(phase);
-        let op = compile_polydat_interpreter(
+        let op = interpreter_kernel(
             "extern id: u64\n\
              doubled := id * 2\n",
         )
         .expect("the op compiles")
-        .into_program();
+        .program()
+        .clone();
         let op = polydat::kernel::bind_under(&*phase, op, &[]).expect("binds under the phase");
         let err = require_rows_follow_the_cursor("insert", &*op, &names(&["id"])).unwrap_err();
         assert!(err.contains("op 'insert'"), "{err}");

@@ -267,7 +267,11 @@ fn metricsql_window(
 #[cfg(test)]
 mod tests {
     use polydat::ast::PortType;
-    use polydat::dsl::compile::compile_polydat;
+
+    /// `source` compiled on the default engine.
+    fn compile(source: &str) -> Result<Box<dyn polydat::Kernel>, polydat::KernelError> {
+        polydat::dsl::compile(source, &polydat::dsl::CompileOptions::default())
+    }
 
     #[test]
     fn each_name_compiles_to_its_shape() {
@@ -280,7 +284,7 @@ mod tests {
             ("w := metricsql_window(\"up\")", PortType::VecF64),
         ] {
             let wire = decl.split_once(" :=").unwrap().0;
-            let k = compile_polydat(decl).unwrap_or_else(|e| panic!("compile {decl}: {e:?}"));
+            let k = compile(decl).unwrap_or_else(|e| panic!("compile {decl}: {e:?}"));
             assert_eq!(
                 k.output_type(wire),
                 Some(port),
@@ -293,7 +297,7 @@ mod tests {
     fn registered_and_discoverable_through_the_polydat_compiler() {
         // The macro's inventory registration makes the node findable by name
         // when polydat compiles a program that uses it.
-        if let Err(e) = compile_polydat("score := metricsql_scalar(\"up\")") {
+        if let Err(e) = compile("score := metricsql_scalar(\"up\")") {
             panic!("metricsql_scalar should be a registered node: {e:?}");
         }
     }
@@ -303,7 +307,7 @@ mod tests {
         // The query is parsed once at construction; an `Err` is carried, not
         // surfaced at build, so a malformed query compiles fine and (with no
         // live service either) warns + reads the F64 default on pull.
-        let mut k = compile_polydat("score := metricsql_scalar(\"((((\")")
+        let mut k = compile("score := metricsql_scalar(\"((((\")")
             .expect("malformed query still compiles (parse error carried, not a build error)");
         assert_eq!(k.pull("score").as_f64(), 0.0);
     }
@@ -360,7 +364,7 @@ mod tests {
     fn eval_without_a_service_warns_and_defaults() {
         // No live service installed in this unit test → type-appropriate
         // empty value, no panic.
-        let mut k = compile_polydat("score := metricsql_scalar(\"up\")").expect("compile");
+        let mut k = compile("score := metricsql_scalar(\"up\")").expect("compile");
         assert_eq!(k.pull("score").as_f64(), 0.0);
     }
 }

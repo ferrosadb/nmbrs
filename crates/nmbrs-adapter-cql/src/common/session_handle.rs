@@ -381,10 +381,7 @@ fn eval_batch_field_expr(
     let source = format!("extern cql_session_key: str\n{output} := {expr}\n");
     // An empty resource scope: bound under `parent`, the expression joins
     // the parent tree's scope and resolves its session through it.
-    let options = polydat::dsl::compile::CompileOptions {
-        resources: Some(polydat::ResourceScope::new()),
-        ..Default::default()
-    };
+    let options = polydat::dsl::CompileOptions::default().resources(polydat::ResourceScope::new());
     let image = nmbrs_runtime::bindings::compile_scope_kernel(&source, &options)
         .map_err(|e| format!("{label} '{expr}': {e}"))?
         .image()
@@ -558,18 +555,14 @@ mod tests {
                 values,
             }),
         ));
-        let parent = polydat::dsl::compile::compile_polydat_interpreter_with_options(
+        let parent = polydat::dsl::compile_interpreter(
             "__seed := 0",
-            &polydat::dsl::compile::CompileOptions {
-                resources: Some(polydat::ResourceScope::with_accessor(Arc::new(
-                    MockAccessor {
-                        key: key.to_string(),
-                        handle,
-                    },
-                ))),
-                ..Default::default()
-            },
-            None,
+            &polydat::dsl::CompileOptions::default().resources(
+                polydat::ResourceScope::with_accessor(Arc::new(MockAccessor {
+                    key: key.to_string(),
+                    handle,
+                })),
+            ),
         )
         .expect("compile parent kernel");
 
@@ -606,11 +599,13 @@ mod tests {
     /// the resolution is fully local (test-order independent).
     #[tokio::test]
     async fn batch_count_resolves_literal_and_expression() {
-        use polydat::dsl::compile::compile_polydat_interpreter;
-
         // A key that never matches an installed accessor → lookup_handle None.
         let key = "cql{driver=scylla,hosts=batchtest,keyspace=,port=9042}";
-        let parent = compile_polydat_interpreter("__seed := 0").expect("compile parent kernel");
+        let parent = polydat::dsl::compile_interpreter(
+            "__seed := 0",
+            &polydat::dsl::CompileOptions::default(),
+        )
+        .expect("compile parent kernel");
 
         // Bare integer literal → no kernel, no session read.
         let lit = resolve_batch_count(&parent, key, Some(&serde_json::json!(8)))

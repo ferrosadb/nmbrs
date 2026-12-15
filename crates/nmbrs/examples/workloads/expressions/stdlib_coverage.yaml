@@ -209,7 +209,7 @@ phases:
       // name (truncates toward zero).
       n := 42
       as_f64 := to_f64(n)
-      back_u64 := f64_to_u64(as_f64)
+      back_u64 := trunc_u64(as_f64)
     ops:
       emit:
         adapter: stdout
@@ -355,14 +355,14 @@ phases:
         stmt: "lib/dist_uniform ge_lo={ge_lo} lt_hi={lt_hi}"
 
   fair_coin_phase:
-    # fair_coin(seed) → 0 or 1. Combined with `if:` gating so
+    # fair_coin(seed) → true or false. Combined with `if:` gating so
     # the test sees one branch fire.
     cycles: 1
     concurrency: 1
     bindings: |
       flip := fair_coin(hash(0))
-      heads := flip == 1
-      tails := flip == 0
+      heads := flip
+      tails := !flip
       one_of_two := heads | tails
     ops:
       emit:

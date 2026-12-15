@@ -159,36 +159,39 @@ pub fn compile_graph(graph_json: &str) -> CompileResult {
     let svg = viz::polydat_to_svg(&polydat_source).unwrap_or_default();
 
     // Compile and sample a few cycles.
-    let samples = match polydat::dsl::compile_polydat(&polydat_source) {
-        Ok(mut kernel) => {
-            let output_names: Vec<String> = kernel
-                .output_names()
-                .iter()
-                .map(|s| s.to_string())
-                .collect();
-            (0..5u64)
-                .map(|cycle| {
-                    kernel.set_inputs(&[cycle]);
-                    let vals: Vec<String> = output_names
-                        .iter()
-                        .map(|name| {
-                            let v = kernel.pull(name);
-                            format!("{name}={}", v.to_display_string())
-                        })
-                        .collect();
-                    format!("cycle {cycle}: {}", vals.join(", "))
-                })
-                .collect()
-        }
-        Err(e) => {
-            return CompileResult {
-                polydat_source,
-                svg,
-                samples: vec![],
-                error: Some(format!("compile error: {e}")),
-            };
-        }
-    };
+    let samples =
+        match polydat::dsl::compile(&polydat_source, &polydat::dsl::CompileOptions::default()) {
+            Ok(mut kernel) => {
+                let output_names: Vec<String> = kernel
+                    .output_names()
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect();
+                (0..5u64)
+                    .map(|cycle| {
+                        if kernel.coord_count() > 0 {
+                            kernel.put_coordinates(&[cycle]);
+                        }
+                        let vals: Vec<String> = output_names
+                            .iter()
+                            .map(|name| {
+                                let v = kernel.pull(name);
+                                format!("{name}={}", v.to_display_string())
+                            })
+                            .collect();
+                        format!("cycle {cycle}: {}", vals.join(", "))
+                    })
+                    .collect()
+            }
+            Err(e) => {
+                return CompileResult {
+                    polydat_source,
+                    svg,
+                    samples: vec![],
+                    error: Some(format!("compile error: {e}")),
+                };
+            }
+        };
 
     CompileResult {
         polydat_source,
@@ -472,7 +475,10 @@ pub fn plot_graph(req: PlotRequest) -> PlotResult {
         };
     }
 
-    match polydat::dsl::compile_polydat(&translation.source) {
+    match polydat::dsl::compile(
+        &translation.source,
+        &polydat::dsl::CompileOptions::default(),
+    ) {
         Ok(mut kernel) => {
             let output_names: Vec<String> = kernel
                 .output_names()
@@ -519,7 +525,9 @@ pub fn plot_graph(req: PlotRequest) -> PlotResult {
             let mut c = req.cycle_start;
             while c <= req.cycle_end {
                 cycles.push(c);
-                kernel.set_inputs(&[c]);
+                if kernel.coord_count() > 0 {
+                    kernel.put_coordinates(&[c]);
+                }
                 for name in &output_names {
                     let v = kernel.pull(name);
                     let f = match v {
@@ -598,9 +606,14 @@ pub fn eval_graph(req: EvalRequest) -> EvalResult {
 
     let svg = viz::polydat_to_svg(&translation.source).unwrap_or_default();
 
-    match polydat::dsl::compile_polydat(&translation.source) {
+    match polydat::dsl::compile(
+        &translation.source,
+        &polydat::dsl::CompileOptions::default(),
+    ) {
         Ok(mut kernel) => {
-            kernel.set_inputs(&[req.cycle]);
+            if kernel.coord_count() > 0 {
+                kernel.put_coordinates(&[req.cycle]);
+            }
 
             // Pull all outputs and collect their display values.
             let output_names: Vec<String> = kernel

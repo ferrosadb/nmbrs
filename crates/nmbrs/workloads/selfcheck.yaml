@@ -42,7 +42,7 @@ phases:
     concurrency: 2
     bindings: |
       cursor q = range(0, 1000) over p
-      n := q
+      n := q.ordinal
     ops:
       walk:
         adapter: testkit

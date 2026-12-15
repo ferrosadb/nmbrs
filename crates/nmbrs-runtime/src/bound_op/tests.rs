@@ -56,7 +56,7 @@ fn phase_with_one_op_of_its_own() -> OpBuilder {
 
 /// The cycle a fiber is at, as the executor sets it.
 fn at_cycle(fiber: &mut crate::synthesis::FiberBuilder, cycle: u64) {
-    fiber.set_inputs(&[cycle]);
+    fiber.put_coordinates(&[cycle]);
     fiber.set_source_item(&SourceItem {
         ordinal: cycle,
         fields: Vec::new(),

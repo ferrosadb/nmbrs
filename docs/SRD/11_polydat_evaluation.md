@@ -129,8 +129,13 @@ forward) from **access** (reading data at the current position):
 1. **Advance**: The runtime calls `Cursors::advance()` to move
    each targeted cursor to its next position. This is a pull
    from the underlying `DataSource` reader.
-2. **Inject**: `Cursors::inject_into_state()` writes the new
-   ordinal into the Polydat state's input slot for the cursor.
+2. **Inject**: the new ordinal is written into the cursor's own
+   ordinal input, `<cursor>__ordinal`, by name, on every kernel that
+   declares the cursor (polydat 0.15: `Cursors::bind` then
+   `Cursors::inject` through the binding; nmbrs's fiber loop writes
+   the item its own source reserved — SRD 22, amendment 2026-12-15).
+   The bare cursor name is not a value; a program reads
+   `cursor.ordinal`.
 3. **Access**: The Polydat DAG re-evaluates. Accessor functions
    (e.g., `vector_at(base, ...)`) read the updated cursor
    ordinal and produce typed values. Provenance-based
@@ -140,7 +145,7 @@ forward) from **access** (reading data at the current position):
 ```
 loop {
     if !cursors.advance() { break }  // cursor exhausted
-    cursors.inject_into_state(&mut state);
+    cursors.inject(&mut ordinals)?;   // `ordinals` bound once: cursors.bind(kernel)
     let fields = fiber.resolve_with_field_pulls(template, &field_pulls[idx]);
     let pulls  = fiber.resolve_pulls(&pull_plans[idx]);
     let ctx = ExecCtx::new(&fields, &pulls);
@@ -155,7 +160,7 @@ the cursor nodes relevant to a specific set of output fields:
 
 ```rust
 pub struct Cursors {
-    targets: Vec<CursorTarget>,  // (DataSource reader, Polydat input index)
+    targets: Vec<CursorTarget>,  // (DataSource reader, the cursor's `__ordinal` input name)
     last_items: Vec<Option<SourceItem>>,
     advances: u64,
 }

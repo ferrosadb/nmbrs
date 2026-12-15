@@ -166,13 +166,16 @@ fn cql_column_names(
 
 #[cfg(test)]
 mod tests {
-    use polydat::dsl::compile::compile_polydat;
+
+    /// `source` compiled on the default engine.
+    fn compile(source: &str) -> Result<Box<dyn polydat::Kernel>, polydat::KernelError> {
+        polydat::dsl::compile(source, &polydat::dsl::CompileOptions::default())
+    }
 
     /// Drive the macro-authored node by feeding the seed as a const literal
     /// (folds through the wire) and pulling the result.
     fn run(seed: u64) -> String {
-        let mut k =
-            compile_polydat(&format!("out := cql_timeuuid({seed})")).expect("compile cql_timeuuid");
+        let mut k = compile(&format!("out := cql_timeuuid({seed})")).expect("compile cql_timeuuid");
         k.pull("out").as_str().to_string()
     }
 

@@ -439,8 +439,10 @@ text interpolation identically:
 | `q.cursor.end_ordinal`     | u64    | Absolute ordinal at the partition's end (exclusive). |
 
 The function spellings and the dotted spellings carry the same
-values — pick whichever reads better at the site (`count_of(p)`
-is the function form of `partition_count`). The slots exist on
+values — pick whichever reads better at the site
+(`partition_count_of(p)` is the function form of `partition_count`;
+polydat 0.15 renamed it from `count_of`, which is now the standard
+library's comprehension reducer). The slots exist on
 cursors declared with `over`; a narrowing that resolves to
 "no-op" still reports a truthful single full-extent partition.
 
@@ -669,7 +671,7 @@ phases:
     bindings: |
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       cursor q = range(0, query_count(prebuffered)) over p
-      query_vector := query_vector_at(prebuffered, q)
+      query_vector := query_vector_at(prebuffered, q.ordinal)
 ```
 
 The connection is direct: `p` is named in the `for:` clause
@@ -974,7 +976,7 @@ P3 JIT eligibility rules as the rest of the stdlib.
 | `start_of(p)`                  | `Partition → u64`                               | `p.start_ord`. |
 | `end_of(p)`                    | `Partition → u64`                               | `p.end_ord` (exclusive). |
 | `idx_of(p)`                    | `Partition → u64`                               | `p.idx`. |
-| `count_of(p)`                  | `Partition → u64`                               | `p.count` — total partitions in the list `p` was resolved as part of; 1 for single-partition specs. Function form of `partition_count`. |
+| `partition_count_of(p)`        | `Partition → u64`                               | `p.count` — total partitions in the list `p` was resolved as part of; 1 for single-partition specs. Function form of `partition_count`. |
 | `mod_in(n, p)`                 | `u64, Partition → u64`                          | `p.start_ord + (n mod cardinality(p))`. Maps an arbitrary integer into the partition's range, wrapping. |
 | `at(p, i)`                     | `Partition, u64 → u64`                          | `p.start_ord + i`. Errors at evaluation if `i ≥ cardinality(p)`. |
 | `clamp_in(n, p)`               | `u64, Partition → u64`                          | `max(p.start_ord, min(n, p.end_ord - 1))`. Saturating projection rather than modulo. |
@@ -1022,7 +1024,7 @@ phases:
   timed_per_partition:
     bindings: |
       cursor q = until_elapsed(100, 10000) over p
-      row := q
+      row := q.ordinal
 ```
 
 For each of the three iterations, `q` reserves 100-ordinal
@@ -1104,8 +1106,8 @@ phases:
       cursor q1 = range(0, vector_count(prebuffered)) over p
       # q2 walks the same partition with a time-budget policy
       cursor q2 = until_elapsed(100, 10000) over q1.cursor
-      v := vector_at(prebuffered, q1)
-      meta := metadata_value_at(prebuffered, q2)
+      v := vector_at(prebuffered, q1.ordinal)
+      meta := metadata_value_at(prebuffered, q2.ordinal)
 ```
 
 `q1.cursor` is a `Partition` resolved against `vector_count`.
@@ -1165,7 +1167,7 @@ phases:
     bindings: |
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       cursor q = range(0, query_count(prebuffered)) over p
-      query_vector := query_vector_at(prebuffered, q)
+      query_vector := query_vector_at(prebuffered, q.ordinal)
     ops:
       select_ann:
         prepared: "SELECT key FROM ... ANN OF {query_vector} LIMIT 10"

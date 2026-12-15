@@ -24,7 +24,12 @@ use nmbrs_runtime::bound_op::OpBinding;
 use nmbrs_runtime::fixture::ScopeFixture;
 use nmbrs_runtime::validation::ValidatingDispenser;
 use nmbrs_runtime::wrappers::{ConditionalDispenser, DelayDispenser, WhileWrapper};
-use polydat::dsl::compile::compile_polydat_interpreter;
+/// The interpreter kernel of `source` under default compile options.
+fn interpreter_kernel(
+    source: &str,
+) -> Result<polydat::kernel::PolydatKernel, polydat::KernelError> {
+    polydat::dsl::compile_interpreter(source, &polydat::dsl::CompileOptions::default())
+}
 use polydat::kernel::PolydatProgram;
 
 /// A phase with one extern, `ground_truth`.
@@ -39,7 +44,7 @@ const MINIMAL: &str = "input cycle: u64\n";
 /// from and resolves its names against.
 fn bind_op_under(source: &str) -> OpBinding {
     nmbrs_runtime::synthesis::OpBuilder::new(
-        compile_polydat_interpreter(source).expect("the phase compiles"),
+        interpreter_kernel(source).expect("the phase compiles"),
     )
     .bind_op("op")
 }
@@ -47,9 +52,10 @@ fn bind_op_under(source: &str) -> OpBinding {
 /// Program with no externs — every wrapper that registers any
 /// non-`cycle` name will fail.
 fn program_minimal() -> Arc<PolydatProgram> {
-    compile_polydat_interpreter(MINIMAL)
-        .expect("compile_polydat_interpreter")
-        .into_program()
+    interpreter_kernel(MINIMAL)
+        .expect("interpreter_kernel")
+        .program()
+        .clone()
 }
 
 /// No-op inner dispenser — we never call execute in these tests.
@@ -187,12 +193,13 @@ fn while_with_synthesised_binding_succeeds() {
     // When the op-kernel synthesiser has injected `__while` as
     // an extern (or as an output), WhileWrapper::wrap registers
     // the pull cleanly.
-    let program = polydat::dsl::compile::compile_polydat_interpreter(
+    let program = interpreter_kernel(
         "input cycle: u64\n\
          extern __while: bool = false\n",
     )
-    .expect("compile_polydat_interpreter")
-    .into_program();
+    .expect("interpreter_kernel")
+    .program()
+    .clone();
     let mut fx = ScopeFixture::new(program);
     let inner: Arc<dyn OpDispenser> = Arc::new(NoopDispenser);
     WhileWrapper::wrap(
@@ -209,13 +216,14 @@ fn while_with_synthesised_binding_succeeds() {
 fn delay_before_after_registers_both_pulls() {
     // The BeforeAfter form must register a pull handle for each
     // declared subkey so the dispenser can read independently.
-    let program = polydat::dsl::compile::compile_polydat_interpreter(
+    let program = interpreter_kernel(
         "input cycle: u64\n\
          extern pre: u64 = 0\n\
          extern post: u64 = 0\n",
     )
-    .expect("compile_polydat_interpreter")
-    .into_program();
+    .expect("interpreter_kernel")
+    .program()
+    .clone();
     let mut fx = ScopeFixture::new(program);
     let inner: Arc<dyn OpDispenser> = Arc::new(NoopDispenser);
     DelayDispenser::wrap_before_after(inner, Some("pre"), Some("post"), &mut fx)
@@ -229,12 +237,13 @@ fn delay_before_after_registers_both_pulls() {
 
 #[test]
 fn delay_before_after_only_before_registers_one_pull() {
-    let program = polydat::dsl::compile::compile_polydat_interpreter(
+    let program = interpreter_kernel(
         "input cycle: u64\n\
          extern pre: u64 = 0\n",
     )
-    .expect("compile_polydat_interpreter")
-    .into_program();
+    .expect("interpreter_kernel")
+    .program()
+    .clone();
     let mut fx = ScopeFixture::new(program);
     let inner: Arc<dyn OpDispenser> = Arc::new(NoopDispenser);
     DelayDispenser::wrap_before_after(inner, Some("pre"), None, &mut fx)

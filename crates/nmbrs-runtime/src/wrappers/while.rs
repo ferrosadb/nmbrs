@@ -183,7 +183,7 @@ impl OpDispenser for WhileWrapper {
                     return Ok(last_result.unwrap_or_else(OpResult::skipped));
                 }
                 let cond = ctx.pulls.get(self.cond_handle);
-                if !crate::wrappers::condition::is_truthy(cond) {
+                if !cond.is_truthy() {
                     return Ok(last_result.unwrap_or_else(OpResult::skipped));
                 }
                 match self.inner.execute(cycle, ctx).await {

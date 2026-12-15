@@ -1376,30 +1376,16 @@ impl SessionHost {
             session.output_dir.display()
         );
 
-        // Polydat library audit channel: route polydat's
-        // `audit::log/info/warn/...` calls through this
-        // process's observer so they land in `session.log`
-        // alongside every other diagnostic line, with a
-        // `[lib]` subsystem tag so the operator can filter them
-        // out if they're noisy. Replaces the standalone
-        // `<session>/audit.log` file — same content, one fewer
-        // place to look.
         // SRD-82 §"Panic reporting: one full render" — the runtime's
         // fiber/op catchers render eval-panic diagnostics in full via
         // the phase error list, so the polydat hook degrades to a
         // one-line notice instead of the full body + backtrace hint.
         polydat::set_panic_reporting_downstream(true);
 
-        polydat::audit::set_log_fn(|level, msg| {
-            use polydat::audit::LogLevel as AuditLevel;
-            let mapped = match level {
-                AuditLevel::Trace | AuditLevel::Debug => crate::observer::LogLevel::Debug,
-                AuditLevel::Info => crate::observer::LogLevel::Info,
-                AuditLevel::Warn => crate::observer::LogLevel::Warn,
-                AuditLevel::Error => crate::observer::LogLevel::Error,
-            };
-            crate::observer::log(mapped, &format!("[lib] {msg}"));
-        });
+        // Polydat's audit lines reach this run's observer, so they land
+        // in `session.log` tagged `[lib]`. The binary installs the sink
+        // at startup; a host that runs without it gets it here.
+        crate::polydat_audit::install();
 
         // SQLite metrics in session directory. SRD-88: creating the
         // reporter (connection + schema + the session-INVARIANT
@@ -4806,7 +4792,7 @@ fn scan_param_refs(text: &str, refs: &mut ParamRefs) {
             refs.placeholders.insert(body.to_string());
         } else {
             // Inline Polydat expression body, e.g.
-            // `{is_one_of(cassandra_dialect, "vendor")}` or
+            // `{cassandra_dialect == "vendor"}` or
             // `{:=mod(hash(cycle), 100):=}`. Walk the body,
             // collect identifier-shaped tokens that aren't
             // inside string literals — those are Polydat name
@@ -4910,7 +4896,7 @@ fn collect_param_references(workload: &nmbrs_workload::model::Workload) -> Param
     // op map — `if:` (condition), `delay:`, and the
     // serde_json values inside `params:`. Missing any of those
     // produced false positives on the unused-param check
-    // (e.g. `if: '{is_one_of(cassandra_dialect, "vendor")}'`
+    // (e.g. `if: '{cassandra_dialect == "vendor"}'`
     // landed in `condition` rather than `op.op`, so the
     // workload param `cassandra_dialect` looked unreferenced).
     fn scan_op(op: &nmbrs_workload::model::ParsedOp, refs: &mut ParamRefs) {
@@ -7163,7 +7149,7 @@ mod tests {
         let names = scan_to_set(
             "const prebuffered := dataset_prebuffer(\"foo\")\n\
              cursor q = range(0, 100)\n\
-             query_vector := query_vector_at(prebuffered, q)\n\
+             query_vector := query_vector_at(prebuffered, q.ordinal)\n\
              shared query_passes := set_or_get(query_passes, 7)\n\
              const tag := \"label_00\"\n",
         );

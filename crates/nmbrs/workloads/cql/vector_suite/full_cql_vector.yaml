@@ -708,8 +708,8 @@ phases:
     bindings: |
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       cursor row = range(0, vector_count(prebuffered))
-      id := format_u64(row, 10)
-      train_vector := vector_at(prebuffered, row)
+      id := format_u64(row.ordinal, 10)
+      train_vector := vector_at(prebuffered, row.ordinal)
     ops:
       insert:
         max_batch_size: cql_server_batch_limit(cql_session(cql_session_key))
@@ -759,9 +759,9 @@ phases:
     bindings: |
       const prebuffered := dataset_prebuffer("{dataset}:{profile}")
       cursor row = range(0, vector_count(prebuffered))
-      id := format_u64(row, 10)
-      train_vector := vector_at(prebuffered, row)
-      meta := metadata_value_at(prebuffered, row)
+      id := format_u64(row.ordinal, 10)
+      train_vector := vector_at(prebuffered, row.ordinal)
+      meta := metadata_value_at(prebuffered, row.ordinal)
     ops:
       insert:
         max_batch_size: cql_server_batch_limit(cql_session(cql_session_key))
@@ -787,8 +787,8 @@ phases:
       # integer number of complete passes (no partial sweep
       # of the query set).
       cursor q = until_elapsed(base, min_query_ms)
-      query_vector := query_vector_at(prebuffered, q % base)
-      ground_truth := neighbor_indices_at(prebuffered, q % base)
+      query_vector := query_vector_at(prebuffered, q.ordinal % base)
+      ground_truth := neighbor_indices_at(prebuffered, q.ordinal % base)
       # Construction-time-folded per-query ANN options clause.
       # `select_str` + `str_eq` evaluate once at scope-init using
       # the workload-param-or-iter-var `rerank_mode` and the
@@ -850,7 +850,7 @@ phases:
       # default). Stops at the next whole-pass boundary so the
       # phase always runs an integer number of complete sweeps.
       cursor q = until_elapsed(query_counts, min_query_ms)
-      predicate := predicate_value_at(prebuffered, q % query_counts)
+      predicate := predicate_value_at(prebuffered, q.ordinal % query_counts)
       # Construction-time-folded per-query ANN options. See the
       # `ann_query` phase above for the rationale.
       const ann_opts := select_str(str_eq(rerank_mode, "pinned"),
@@ -884,9 +884,9 @@ phases:
       # default). Stops at the next whole-pass boundary so the
       # phase always runs an integer number of complete sweeps.
       cursor q = until_elapsed(query_counts, min_query_ms)
-      query_vector := query_vector_at(prebuffered, q % query_counts)
-      predicate := predicate_value_at(prebuffered, q % query_counts)
-      ground_truth := filtered_neighbor_indices_at(prebuffered, q % query_counts)
+      query_vector := query_vector_at(prebuffered, q.ordinal % query_counts)
+      predicate := predicate_value_at(prebuffered, q.ordinal % query_counts)
+      ground_truth := filtered_neighbor_indices_at(prebuffered, q.ordinal % query_counts)
       # Construction-time-folded per-query ANN options. See the
       # `ann_query` phase above for the rationale.
       const ann_opts := select_str(str_eq(rerank_mode, "pinned"),

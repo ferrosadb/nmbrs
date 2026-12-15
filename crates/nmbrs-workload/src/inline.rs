@@ -151,8 +151,15 @@ pub fn synthesize_inline_workload(op_template: &str) -> Result<Workload, String>
 /// `{{expr}}` interpolation, i.e. the string-composite form).
 fn try_polydat_block_workload(op_template: &str) -> Option<Workload> {
     let source = build_polydat_candidate(op_template);
-    // The compiler is the sole arbiter of "is this Polydat?".
-    polydat::dsl::compile::compile_polydat(&source).ok()?;
+    // The compiler is the sole arbiter of "is this Polydat?". Strict:
+    // polydat makes a name read and declared nowhere a `u64` input, so
+    // without it plain text (`op=tick`) would compile as a block reading
+    // an input named `tick`. The candidate declares its one input.
+    polydat::dsl::compile(
+        &source,
+        &polydat::dsl::CompileOptions::default().strict(true),
+    )
+    .ok()?;
     // Fields are the declared wire names (`name := …`) — taken from the
     // source, since the compiler mangles *output* names with `__anon`
     // suffixes whereas the wires keep their declared names (what

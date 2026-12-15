@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "ab_glyph"
-version = "0.2.32"
+version = "0.2.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
 dependencies = [
  "ab_glyph_rasterizer",
  "owned_ttf_parser",
@@ -3488,9 +3488,9 @@ dependencies = [
 
 [[package]]
 name = "owned_ttf_parser"
-version = "0.25.1"
+version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]
@@ -3762,11 +3762,12 @@ dependencies = [
 
 [[package]]
 name = "polydat"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "58708e4b3a409eaa9279292a5815e2a70b1196d43539c203e297f041521311bd"
+checksum = "62f9edec303a2082141e25da2057bfea817dbd046392b0af633415b7ab67078b"
 dependencies = [
  "clap",
+ "libc",
  "polydat-core",
  "polydat-grammar",
  "polydat-nodes",
@@ -3777,11 +3778,10 @@ dependencies = [
 
 [[package]]
 name = "polydat-core"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e10664d15c567dc1f93c5968cf930e2f0c6dabdbfbc0febbd58b13bb542a7d35"
+checksum = "58f13394e56594b75c7a1ee06d2b7dd758b1cc2ca7ab56ffd830791a73804157"
 dependencies = [
- "base64 0.22.1",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",
@@ -3807,9 +3807,9 @@ dependencies = [
 
 [[package]]
 name = "polydat-derive"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ab7aa89607f4865866b99251ef0862b1923c47145fa44a2f1f08d1c37f9b077"
+checksum = "8fae7400ec04d7c2a4a8bafac8d4a8d7f0bda19880a8c010e538e88063d28f03"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3818,9 +3818,9 @@ dependencies = [
 
 [[package]]
 name = "polydat-grammar"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "901c05408761b1bfbc8b31c13013f350c062821296b9175f1a536e6c115533ff"
+checksum = "7f39cf586fb760ff7ca9173657290b343f7ee9ba24cb981c630bbdc81fcd7fb4"
 dependencies = [
  "layout-rs",
  "serde",
@@ -3830,14 +3830,15 @@ dependencies = [
 
 [[package]]
 name = "polydat-nodes"
-version = "0.14.0"
+version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "66d0fd673b86badf9e67022a395bd6605dbbec2e7a0eea504c9cffb8c7bafd65"
+checksum = "55671a73a42f53ee5a0c978c4135888dd1ccc20e87f8030da8f45cf63b3eebc0"
 dependencies = [
  "base64 0.22.1",
  "data-encoding",
  "inventory",
  "md-5",
+ "paste",
  "polydat-core",
  "polydat-derive",
  "regex",
@@ -4025,7 +4026,7 @@ dependencies = [
  "quinn-udp",
  "rustc-hash",
  "rustls",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4064,7 +4065,7 @@ dependencies = [
  "cfg_aliases 0.2.2",
  "libc",
  "once_cell",
- "socket2 0.6.5",
+ "socket2 0.5.10",
  "tracing",
  "windows-sys 0.61.2",
 ]

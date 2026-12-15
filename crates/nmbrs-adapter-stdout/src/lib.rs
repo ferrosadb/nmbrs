@@ -664,7 +664,7 @@ mod tests {
     /// they don't need to stand up the full activity-init pipeline.
     fn test_kernel() -> std::sync::Arc<dyn nmbrs_runtime::adapter::Kernel> {
         std::sync::Arc::new(
-            polydat::dsl::compile::compile_polydat_interpreter("input cycle: u64\n").unwrap(),
+            polydat::dsl::compile_interpreter("input cycle: u64\n", &Default::default()).unwrap(),
         )
     }
 
@@ -806,7 +806,7 @@ mod tests {
         let dispenser = adapter.map_op(&template, test_kernel()).await.unwrap();
 
         let mut k =
-            polydat::dsl::compile::compile_polydat_interpreter("input cycle: u64\n").unwrap();
+            polydat::dsl::compile_interpreter("input cycle: u64\n", &Default::default()).unwrap();
         let cw = nmbrs_runtime::wires::CycleWires::new(&mut k);
         let pulls = nmbrs_runtime::fixture::ResolvedPulls::empty();
         let empty = ResolvedFields::new(Vec::new(), Vec::new());
@@ -842,16 +842,18 @@ mod tests {
         let dispenser = adapter.map_op(&template, test_kernel()).await.unwrap();
 
         // Two compiled kernels — one per row's wire values.
-        let mut k1 = polydat::dsl::compile::compile_polydat_interpreter(
+        let mut k1 = polydat::dsl::compile_interpreter(
             "input cycle: u64\n\
              name := \"alice\"\n\
              age := \"30\"\n",
+            &Default::default(),
         )
         .unwrap();
-        let mut k2 = polydat::dsl::compile::compile_polydat_interpreter(
+        let mut k2 = polydat::dsl::compile_interpreter(
             "input cycle: u64\n\
              name := \"bob\"\n\
              age := \"25\"\n",
+            &Default::default(),
         )
         .unwrap();
         let cw1 = nmbrs_runtime::wires::CycleWires::new(&mut k1);
@@ -1032,7 +1034,7 @@ mod tests {
         );
         let dispenser = adapter.map_op(&template, test_kernel()).await.unwrap();
         let mut k =
-            polydat::dsl::compile::compile_polydat_interpreter("input cycle: u64\n").unwrap();
+            polydat::dsl::compile_interpreter("input cycle: u64\n", &Default::default()).unwrap();
         let cw = nmbrs_runtime::wires::CycleWires::new(&mut k);
         let pulls = nmbrs_runtime::fixture::ResolvedPulls::empty();
         let empty = ResolvedFields::new(Vec::new(), Vec::new());
@@ -1083,7 +1085,7 @@ mod tests {
 
         let dispenser = adapter.map_op(&template, test_kernel()).await.unwrap();
         let mut k =
-            polydat::dsl::compile::compile_polydat_interpreter("input cycle: u64\n").unwrap();
+            polydat::dsl::compile_interpreter("input cycle: u64\n", &Default::default()).unwrap();
         let cw = nmbrs_runtime::wires::CycleWires::new(&mut k);
         let pulls = nmbrs_runtime::fixture::ResolvedPulls::empty();
         let empty = ResolvedFields::new(Vec::new(), Vec::new());
@@ -1136,7 +1138,7 @@ mod tests {
         });
         let dispenser = adapter.map_op(template, test_kernel()).await.unwrap();
         let mut k =
-            polydat::dsl::compile::compile_polydat_interpreter("input cycle: u64\n").unwrap();
+            polydat::dsl::compile_interpreter("input cycle: u64\n", &Default::default()).unwrap();
         let cw = nmbrs_runtime::wires::CycleWires::new(&mut k);
         let pulls = nmbrs_runtime::fixture::ResolvedPulls::empty();
         let empty = ResolvedFields::new(Vec::new(), Vec::new());
@@ -1174,7 +1176,7 @@ mod tests {
             .await
             .unwrap();
         let mut k =
-            polydat::dsl::compile::compile_polydat_interpreter("input cycle: u64\n").unwrap();
+            polydat::dsl::compile_interpreter("input cycle: u64\n", &Default::default()).unwrap();
         let cw = nmbrs_runtime::wires::CycleWires::new(&mut k);
         let pulls = nmbrs_runtime::fixture::ResolvedPulls::empty();
         let empty = ResolvedFields::new(Vec::new(), Vec::new());
@@ -1209,7 +1211,7 @@ mod tests {
 
         let dispenser = adapter.map_op(&template, test_kernel()).await.unwrap();
         let mut k =
-            polydat::dsl::compile::compile_polydat_interpreter("input cycle: u64\n").unwrap();
+            polydat::dsl::compile_interpreter("input cycle: u64\n", &Default::default()).unwrap();
         let cw = nmbrs_runtime::wires::CycleWires::new(&mut k);
         let pulls = nmbrs_runtime::fixture::ResolvedPulls::empty();
         let empty = ResolvedFields::new(Vec::new(), Vec::new());

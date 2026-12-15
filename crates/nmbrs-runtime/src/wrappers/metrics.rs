@@ -785,7 +785,7 @@ mod tests {
             vec![WireRef::input("cycle")],
         );
         asm.add_output("cycle_id", WireRef::node("cycle_id"));
-        let kernel = asm.compile().expect("test fixture asm.compile");
+        let kernel = asm.compile_interpreter().expect("test fixture asm.compile");
         crate::fixture::ScopeFixture::new(kernel.program().clone())
     }
 
@@ -868,8 +868,9 @@ mod tests {
             asm.add_node(&binding, Box::new(ConstF64::new(*val)), vec![]);
             asm.add_output(&binding, WireRef::node(&binding));
         }
-        let kernel =
-            crate::scope_kernel::ScopeKernel::from(asm.compile().expect("test kernel asm.compile"));
+        let kernel = crate::scope_kernel::ScopeKernel::from(
+            asm.compile_interpreter().expect("test kernel asm.compile"),
+        );
         let fx = crate::fixture::ScopeFixture::new(kernel.program().clone());
         (kernel, fx)
     }
@@ -941,7 +942,7 @@ mod tests {
         });
 
         let plan = fx.seal();
-        kernel.set_inputs(&[0]);
+        kernel.put_coordinates(&[0]);
         let pulls = plan.resolve_with(&mut kernel);
         Ok((typed, pulls, kernel))
     }
@@ -1110,7 +1111,7 @@ mod tests {
         let _ = wrap_on(inner, &decl, &comp, &mut fx)
             .expect("arbitrary Polydat expression should wrap cleanly");
         let plan = fx.seal();
-        kernel.set_inputs(&[0]);
+        kernel.put_coordinates(&[0]);
         let _pulls = plan.resolve_with(&mut kernel);
     }
 

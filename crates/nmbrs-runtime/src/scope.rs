@@ -1169,15 +1169,11 @@ pub fn build_phase_scope_kernel(
         source.push('\n');
     }
 
-    let compile_options = polydat::kernel::subcontext::CompileOptions {
-        workload_dir: workload_dir.map(|p| p.to_path_buf()),
-        polydat_lib_paths,
-        strict,
-        required_outputs: Vec::new(),
-        context_label: Some(context.to_string()),
-        cursor_limit: None,
-        ..Default::default()
-    };
+    let mut compile_options = polydat::dsl::CompileOptions::default()
+        .lib_paths(polydat_lib_paths)
+        .strict(strict)
+        .context(context);
+    compile_options.source_dir = workload_dir.map(|p| p.to_path_buf());
 
     if debug_scope_synth_enabled() {
         eprintln!(
@@ -1256,15 +1252,11 @@ pub fn build_do_loop_scope_kernel(
     // The same compile options every synthesized scope takes: the
     // workload's library paths and directory, so the condition can call
     // library modules and name workload-relative files, and strict mode.
-    let compile_options = polydat::kernel::subcontext::CompileOptions {
-        workload_dir: workload_dir.map(|p| p.to_path_buf()),
-        polydat_lib_paths,
-        strict,
-        required_outputs: Vec::new(),
-        context_label: Some(context.to_string()),
-        cursor_limit: None,
-        ..Default::default()
-    };
+    let mut compile_options = polydat::dsl::CompileOptions::default()
+        .lib_paths(polydat_lib_paths)
+        .strict(strict)
+        .context(context);
+    compile_options.source_dir = workload_dir.map(|p| p.to_path_buf());
     crate::scope_kernel::ScopeKernel::synthesize_under(
         parent_kernel,
         crate::scope_kernel::SourceMatter::source(context, source, compile_options)
@@ -1303,6 +1295,9 @@ pub(crate) fn scan_idents_in_polydat_source(src: &str) -> HashSet<String> {
     // and module signatures `foo(p: u64) -> (q: f64)`. A type name
     // (`u64`/`f64`/`str`/etc.) is not a wire reference.
     let mut suppress_next_ident = false;
+    // The name after a `.` is a projection or field of the name before
+    // it (`q.ordinal`, `rec.field`), never a wire of its own.
+    let mut after_dot = false;
     while let Some(c) = chars.next() {
         if in_line_comment {
             if c == '\n' {
@@ -1361,11 +1356,14 @@ pub(crate) fn scan_idents_in_polydat_source(src: &str) -> HashSet<String> {
                 .map(|c| c.is_ascii_digit())
                 .unwrap_or(true)
                 && !KEYWORDS.contains(&current.as_str());
-            if is_ident && !suppress_next_ident {
+            if is_ident && !suppress_next_ident && !after_dot {
                 out.insert(current.clone());
             }
             current.clear();
             suppress_next_ident = false;
+        }
+        if !(c.is_alphanumeric() || c == '_') {
+            after_dot = c == '.';
         }
         // Track `:` separately so the next ident is treated as a
         // type annotation. Excludes `:=` (the binding operator) by
@@ -1382,6 +1380,7 @@ pub(crate) fn scan_idents_in_polydat_source(src: &str) -> HashSet<String> {
             .unwrap_or(true)
         && !KEYWORDS.contains(&current.as_str())
         && !suppress_next_ident
+        && !after_dot
     {
         out.insert(current);
     }
@@ -1855,16 +1854,12 @@ pub fn build_op_template_scope_kernel(
     // values reach the inner kernel's input slots; the trailing
     // `polydat::kernel::propagate_inputs` keeps cascade-extern'd inputs
     // flowing through (until Rule 4 / Rule 5 absorb them).
-    let compile_options = polydat::kernel::subcontext::CompileOptions {
-        workload_dir: workload_dir.map(|p| p.to_path_buf()),
-        polydat_lib_paths,
-        strict,
-        required_outputs: Vec::new(),
-        context_label: Some(context.to_string()),
-        cursor_limit: None,
-        kernel_opt,
-        ..Default::default()
-    };
+    let mut compile_options = polydat::dsl::CompileOptions::default()
+        .lib_paths(polydat_lib_paths)
+        .strict(strict)
+        .context(context);
+    compile_options.source_dir = workload_dir.map(|p| p.to_path_buf());
+    compile_options.kernel_opt = kernel_opt;
 
     // SRD-67 Phase 5 — fold the SRD-66 `result:` source through
     // `add_result_bindings`. The builder walks the source's free
@@ -2653,6 +2648,12 @@ pub fn build_scope(
             // `q__cursor__idx`) — check the flattened spelling
             // the same way kernel lookup does.
             .filter(|n| !n.contains('.') || !satisfied.contains(n.replace('.', "__").as_str()))
+            // A record or cursor whose members (`q__ordinal`) are in
+            // scope is read through them (`q.ordinal`).
+            .filter(|n| {
+                let members = format!("{n}__");
+                !satisfied.iter().any(|s| s.starts_with(&members))
+            })
             .filter(|n| !n.starts_with("__"))
             .filter(|n| polydat::dsl::registry::lookup(n).is_none())
             .collect();
@@ -3343,6 +3344,13 @@ mod polydat_param_classifier_tests {
     use super::*;
 
     #[test]
+    fn scan_idents_reads_a_projection_as_its_base() {
+        let idents = scan_idents_in_polydat_source("p := at(forms, q.ordinal) * 0.5\n");
+        assert!(idents.contains("q"), "{idents:?}");
+        assert!(!idents.contains("ordinal"), "{idents:?}");
+    }
+
+    #[test]
     fn scan_idents_skips_hash_comments() {
         // `#` is a YAML-style line comment in Polydat (dsl/lexer.rs).
         // The ident scanner must skip it too, or comment words leak in
@@ -3560,7 +3568,7 @@ fn resolve_placeholders_in_string(
             body,
         ) {
             Some(v) => out.push_str(&v.to_display_string()),
-            None if kernel.output_index(body).is_some() => {
+            None if kernel.output_type(body).is_some() => {
                 // Defer to per-cycle resolution. Emit the
                 // placeholder unchanged.
                 out.push_str(raw);
@@ -4224,10 +4232,7 @@ extern table: str
 "#;
         let parent = crate::bindings::compile_scope_kernel(
             parent_src,
-            &polydat::dsl::compile::CompileOptions {
-                context: "parent".to_string(),
-                ..Default::default()
-            },
+            &polydat::dsl::CompileOptions::default().context("parent"),
         )
         .expect("parent compile");
         let manifest: Vec<crate::runner::ManifestEntry> =
@@ -4241,10 +4246,10 @@ extern table: str
                 .collect();
         let body = "const prebuffered := dataset_prebuffer(\"{dataset}:{profile}\")\n\
             const query_counts := query_count(prebuffered)\n\
-            cursor q = range(0, query_counts * 10)\n\
-            query_vector := query_vector_at(prebuffered, q % query_counts)\n\
-            predicate := predicate_value_at(prebuffered, q % query_counts)\n\
-            ground_truth := filtered_neighbor_indices_at(prebuffered, q % query_counts)\n\
+            cursor q = range(0, 1000)\n\
+            query_vector := query_vector_at(prebuffered, q.ordinal % query_counts)\n\
+            predicate := predicate_value_at(prebuffered, q.ordinal % query_counts)\n\
+            ground_truth := filtered_neighbor_indices_at(prebuffered, q.ordinal % query_counts)\n\
             latency_factor := 0.979 + 4.021 * pow(limit, -0.761)\n\
             recall_factor  := 0.509 + 9.491 * pow(limit, -0.402)\n\
             overscan := if(optimize_for == \"LATENCY\", latency_factor, recall_factor)\n";
@@ -4340,10 +4345,7 @@ extern keyspace: str
 "#;
         let parent = crate::bindings::compile_scope_kernel(
             parent_src,
-            &polydat::dsl::compile::CompileOptions {
-                context: "parent".to_string(),
-                ..Default::default()
-            },
+            &polydat::dsl::CompileOptions::default().context("parent"),
         )
         .expect("parent compile");
         let manifest: Vec<crate::runner::ManifestEntry> =
@@ -4357,10 +4359,10 @@ extern keyspace: str
                 .collect();
         let body = "const prebuffered := dataset_prebuffer(\"dummy:default\")\n\
             const query_counts := query_count(prebuffered)\n\
-            cursor q = range(0, query_counts * 10)\n\
-            query_vector := query_vector_at(prebuffered, q % query_counts)\n\
-            predicate := predicate_value_at(prebuffered, q % query_counts)\n\
-            ground_truth := filtered_neighbor_indices_at(prebuffered, q % query_counts)\n\
+            cursor q = range(0, 1000)\n\
+            query_vector := query_vector_at(prebuffered, q.ordinal % query_counts)\n\
+            predicate := predicate_value_at(prebuffered, q.ordinal % query_counts)\n\
+            ground_truth := filtered_neighbor_indices_at(prebuffered, q.ordinal % query_counts)\n\
             latency_factor := 0.979 + 4.021 * pow(limit, -0.761)\n\
             recall_factor  := 0.509 + 9.491 * pow(limit, -0.402)\n\
             overscan := if(optimize_for == \"LATENCY\", latency_factor, recall_factor)\n";
@@ -5357,17 +5359,14 @@ extern keyspace: str
         let emitted = scope.emit();
 
         // ── compile_from_scope equivalent — uses the SAME compile
-        // path the executor takes (compile_polydat_interpreter_with_options with
-        // the scope's required_outputs filter).
+        // path the executor takes (compile_interpreter with the scope's
+        // required outputs kept).
         let required = scope.required_outputs();
-        let executor_kernel = polydat::dsl::compile::compile_polydat_interpreter_with_options(
+        let executor_kernel = polydat::dsl::compile_interpreter(
             &emitted,
-            &polydat::dsl::compile::CompileOptions {
-                required_outputs: required.clone(),
-                context: "test".to_string(),
-                ..Default::default()
-            },
-            None,
+            &polydat::dsl::CompileOptions::default()
+                .keep_outputs(required.clone())
+                .context("test"),
         )
         .unwrap_or_else(|e| {
             panic!("compile failed: {e}\nemitted source:\n{emitted}\nrequired: {required:?}")
@@ -5461,15 +5460,9 @@ extern keyspace: str
             crate::scope_kernel::SourceMatter::source(
                 "test_root",
                 root_source.clone(),
-                polydat::kernel::subcontext::CompileOptions {
-                    workload_dir: None,
-                    polydat_lib_paths: Vec::new(),
-                    strict: false,
-                    required_outputs: scope.required_outputs(),
-                    context_label: Some("test_root".to_string()),
-                    cursor_limit: None,
-                    ..Default::default()
-                },
+                polydat::dsl::CompileOptions::default()
+                    .keep_outputs(scope.required_outputs())
+                    .context("test_root"),
             ),
         )
         .expect("root build");
@@ -5553,14 +5546,11 @@ extern keyspace: str
         .expect("executor build_scope");
 
         let exec_source = exec_scope.emit();
-        let exec_kernel = polydat::dsl::compile::compile_polydat_interpreter_with_options(
+        let exec_kernel = polydat::dsl::compile_interpreter(
             &exec_source,
-            &polydat::dsl::compile::CompileOptions {
-                required_outputs: exec_scope.required_outputs(),
-                context: "test_executor".to_string(),
-                ..Default::default()
-            },
-            None,
+            &polydat::dsl::CompileOptions::default()
+                .keep_outputs(exec_scope.required_outputs())
+                .context("test_executor"),
         )
         .unwrap_or_else(|e| panic!("exec compile failed: {e}\nexec source:\n{exec_source}"));
 
@@ -5654,15 +5644,9 @@ extern keyspace: str
         // The actual workload-root compile goes through
         // parent.build_subscope. Build the matter and finalize.
         let source = scope.emit();
-        let opts = polydat::kernel::subcontext::CompileOptions {
-            workload_dir: None,
-            polydat_lib_paths: Vec::new(),
-            strict: false,
-            required_outputs: scope.required_outputs(),
-            context_label: Some("test_workload_root".to_string()),
-            cursor_limit: None,
-            ..Default::default()
-        };
+        let opts = polydat::dsl::CompileOptions::default()
+            .keep_outputs(scope.required_outputs())
+            .context("test_workload_root");
         let root = crate::scope_kernel::ScopeKernel::build_under(
             params_kernel.kernel(),
             crate::scope_kernel::SourceMatter::source("test_workload_root", source.clone(), opts),

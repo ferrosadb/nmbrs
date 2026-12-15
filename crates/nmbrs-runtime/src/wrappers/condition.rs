@@ -19,8 +19,6 @@
 //! same call; scoping decides which binding is found, exactly as it does for
 //! every other wire.
 
-use polydat::ast::Value;
-
 use crate::wires::WireSource;
 
 /// The wire a poll's `until:` expression is lowered to.
@@ -31,53 +29,23 @@ use crate::wires::WireSource;
 /// op-template binding shadows the phase's, as any other wire would.
 pub const UNTIL_BINDING: &str = "__poll_until";
 
-/// Truthiness for every workload-authored predicate in the runtime.
-///
-/// `None`, zero, `false`, and the empty string are falsy; everything else is
-/// truthy. Deliberately permissive about type: a workload may write
-/// `count > 0`, a bare captured `ok`, or a string, and all three mean the
-/// obvious thing.
-pub fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::None => false,
-        Value::U64(v) => *v != 0,
-        Value::F64(v) => *v != 0.0,
-        Value::Bool(v) => *v,
-        Value::Str(s) => !s.is_empty(),
-        _ => true,
-    }
-}
-
 /// Evaluate the named predicate against the executing node's kernel.
+///
+/// Truthiness is polydat's one rule, [`polydat::ast::Value::is_truthy`]: a comparison
+/// answers `Bool`, and `None` — a value with no answer — is false.
 ///
 /// `None` when the binding does not resolve — which is a wiring fault, not a
 /// false predicate, and callers must not conflate the two. Treating an
 /// unresolved condition as "false" would make a poll spin until its timeout
 /// and a `while` exit immediately, both silently.
 pub fn holds(wires: &dyn WireSource, binding: &str) -> Option<bool> {
-    wires.get(binding).map(|v| is_truthy(&v))
+    wires.get(binding).map(|v| v.is_truthy())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn falsy_values_are_exactly_none_zero_false_and_empty() {
-        assert!(!is_truthy(&Value::None));
-        assert!(!is_truthy(&Value::U64(0)));
-        assert!(!is_truthy(&Value::F64(0.0)));
-        assert!(!is_truthy(&Value::Bool(false)));
-        assert!(!is_truthy(&Value::Str(String::new().into())));
-    }
-
-    #[test]
-    fn everything_else_is_truthy() {
-        assert!(is_truthy(&Value::U64(1)));
-        assert!(is_truthy(&Value::F64(-0.5)));
-        assert!(is_truthy(&Value::Bool(true)));
-        assert!(is_truthy(&Value::Str("no".to_string().into())));
-    }
+    use polydat::ast::Value;
 
     /// An unresolved binding is not a false predicate. A caller that folded
     /// the two together would make a poll spin to its timeout and a `while`

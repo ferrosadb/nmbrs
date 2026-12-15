@@ -27,22 +27,19 @@ use crate::scope_kernel::ScopeKernel;
 use polydat::ast::Value;
 use polydat::kernel::PolydatProgram;
 
-/// What the kernel reports a registered name resolves to.
-///
-/// Captures live in `input_defs` (the input array) at indices
-/// `>= coord_count`, so they share the `Input` variant — no
-/// separate capture variant is needed.
+/// What the kernel reports a registered name resolves to: an output,
+/// which is pulled, or an input, whose value is read. Captures are
+/// inputs, so they share the `Input` variant.
 #[derive(Debug, Clone)]
 enum PlanEntry {
-    Output { name: String, output_idx: usize },
-    Input { name: String, input_idx: usize },
+    Output(String),
+    Input(String),
 }
 
 impl PlanEntry {
     fn name(&self) -> &str {
         match self {
-            PlanEntry::Output { name, .. } => name,
-            PlanEntry::Input { name, .. } => name,
+            PlanEntry::Output(name) | PlanEntry::Input(name) => name,
         }
     }
 }
@@ -105,25 +102,16 @@ impl ScopeFixture {
             return Ok(h);
         }
         let entry = if let Some((node_idx, _port_idx)) = self.program.resolve_output(name) {
-            // Output: prefer the output index over (node_idx, port_idx)
-            // because state.pull_by_index resolves the pair internally
-            // and matches OutputAccessor's existing pattern.
-            let output_idx = self.program.output_index(name).ok_or_else(|| {
-                format!(
+            if self.program.output_index(name).is_none() {
+                return Err(format!(
                     "fixture: name '{name}' resolved to output node {node_idx} \
                      but had no entry in the output_list — this is a kernel \
                      consistency bug, please report",
-                )
-            })?;
-            PlanEntry::Output {
-                name: name.to_string(),
-                output_idx,
+                ));
             }
-        } else if let Some(input_idx) = self.program.find_input(name) {
-            PlanEntry::Input {
-                name: name.to_string(),
-                input_idx,
-            }
+            PlanEntry::Output(name.to_string())
+        } else if self.program.find_input(name).is_some() {
+            PlanEntry::Input(name.to_string())
         } else {
             return Err(format!(
                 "fixture: name '{name}' is not known to the program — neither \
@@ -197,20 +185,17 @@ impl PullPlan {
     }
 
     /// Materialize every entry against `kernel`, a kernel of this
-    /// plan's program on any engine (its indices are the program's).
-    /// Output entries go through `pull_at` (eval cone if not current);
-    /// input entries through `input_value_at` (cell-aware for shared
-    /// slots).
+    /// plan's program on any engine. Output entries are pulled (eval
+    /// cone if not current); input entries read through `input_value`
+    /// (cell-aware for shared slots).
     ///
-    /// O(plan_len) on the hot path — no name hashing.
+    /// O(plan_len) on the hot path; each entry is one map lookup by name.
     pub fn resolve(&self, kernel: &mut dyn polydat::Kernel) -> ResolvedPulls {
         let mut values = Vec::with_capacity(self.entries.len());
         for entry in &self.entries {
             let v = match entry {
-                PlanEntry::Output { output_idx, .. } => kernel.pull_at(*output_idx),
-                PlanEntry::Input { input_idx, .. } => {
-                    kernel.input_value_at(*input_idx).unwrap_or(Value::None)
-                }
+                PlanEntry::Output(name) => kernel.pull(name),
+                PlanEntry::Input(name) => kernel.input_value(name).unwrap_or(Value::None),
             };
             values.push(v);
         }
@@ -435,7 +420,7 @@ mod tests {
         let h = fx.register_pull("folded").unwrap();
         let plan = fx.seal();
 
-        kernel.set_inputs(&[0]);
+        kernel.put_coordinates(&[0]);
         let pulls = plan.resolve_with(&mut kernel);
         let v = pulls.get(h);
         assert_eq!(v.as_u64(), 42);
@@ -448,9 +433,9 @@ mod tests {
         let h = fx.register_pull("cyc_dep").unwrap();
         let plan = fx.seal();
 
-        kernel.set_inputs(&[0]);
+        kernel.put_coordinates(&[0]);
         let v0 = plan.resolve_with(&mut kernel).get(h).as_u64();
-        kernel.set_inputs(&[1]);
+        kernel.put_coordinates(&[1]);
         let v1 = plan.resolve_with(&mut kernel).get(h).as_u64();
         assert_ne!(v0, v1, "cycle-dependent output should change per cycle");
     }
@@ -462,7 +447,7 @@ mod tests {
         let h = fx.register_pull("cycle").unwrap();
         let plan = fx.seal();
 
-        kernel.set_inputs(&[7]);
+        kernel.put_coordinates(&[7]);
         let pulls = plan.resolve_with(&mut kernel);
         assert_eq!(pulls.get(h).as_u64(), 7);
     }
@@ -472,7 +457,7 @@ mod tests {
         let mut kernel = k();
         let fx = ScopeFixture::new(kernel.program().clone());
         let plan = fx.seal();
-        kernel.set_inputs(&[0]);
+        kernel.put_coordinates(&[0]);
         let pulls = plan.resolve_with(&mut kernel);
         assert!(pulls.is_empty());
     }

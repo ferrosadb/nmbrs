@@ -111,7 +111,7 @@ label-partitioned dataset.
 
 ### 3.2 `vectordata/audit` — retired into the dataset toolkit
 
-Each check is a named assertion binding (`is_positive(...)`); the
+Each check is a named assertion binding (`assert_positive(...)`); the
 first that fails stops the run with a non-zero exit naming the check,
 the phase, and the row. Each per-row phase declares its own coordinate
 (the base vector, the query, or the label-local query). Checks 1, 2a–c

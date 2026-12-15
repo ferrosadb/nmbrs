@@ -154,7 +154,7 @@ mod tests {
     use polydat::iteration::comprehension::spec::parse_comprehension_algebra;
 
     fn kernel() -> polydat::kernel::PolydatKernel {
-        polydat::dsl::compile::compile_polydat_interpreter(
+        crate::interpreter_kernel(
             r#"
             extern select_sizes: str = "^(1m)$"
             const sel := select_sizes

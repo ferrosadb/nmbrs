@@ -97,13 +97,7 @@ impl OpBuilder {
         let scope_values: Vec<(String, Value)> = kernel
             .scope_values()
             .into_iter()
-            .filter(|(name, _)| {
-                kernel
-                    .program()
-                    .find_input(name)
-                    .map(|idx| !kernel.input_is_cell_bound(idx))
-                    .unwrap_or(true)
-            })
+            .filter(|(name, _)| kernel.kernel().input_is_cell_bound(name) != Some(true))
             .collect();
         Self {
             scope_values,
@@ -205,6 +199,24 @@ impl OpBuilder {
     /// When the op's kernel cannot be instantiated or bound under the
     /// source kernel, which is a defect in the op-template program the
     /// pipeline produced.
+    /// The program each of `op_names` is bound against, as
+    /// [`Self::bind_op`] binds it: the op's own op-template program, or
+    /// the phase's. Its outputs are the fields the op reads.
+    pub fn bound_programs<'a>(
+        &self,
+        op_names: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<Arc<PolydatProgram>> {
+        op_names
+            .into_iter()
+            .map(|name| {
+                self.op_template_programs
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| self.source_kernel.program().clone())
+            })
+            .collect()
+    }
+
     pub fn bind_op(&self, op_name: &str) -> OpBinding {
         let Some(program) = self.op_template_programs.get(op_name) else {
             return OpBinding::new(
@@ -272,14 +284,15 @@ impl OpBuilder {
     }
 }
 
-/// The input a scope value is written to on `program`, or `None` when
-/// the program has no such input or it is a coordinate. A coordinate
+/// Whether a kernel of `program` takes the scope value `name`: it has
+/// an input of that name and the input is not a coordinate. A coordinate
 /// (the `cycle` a scope carries among its values) advances with every
-/// cycle through `set_inputs` and is never written by name; the stanza
-/// reset leaves it untouched, so there is nothing to re-apply.
-fn scope_value_index(program: &PolydatProgram, name: &str) -> Option<usize> {
-    let idx = program.find_input(name)?;
-    (program.input_kind(idx) != Some(polydat::kernel::InputKind::Coordinate)).then_some(idx)
+/// cycle through `put_coordinates` and is never written by name; the
+/// stanza reset leaves it untouched, so there is nothing to re-apply.
+fn takes_scope_value(program: &PolydatProgram, name: &str) -> bool {
+    program
+        .find_input(name)
+        .is_some_and(|idx| program.input_kind(idx) != Some(polydat::kernel::InputKind::Coordinate))
 }
 
 /// The scope values a kernel of `program` takes, as the `iter_bindings`
@@ -296,7 +309,7 @@ fn scope_bindings(
 ) -> Vec<(String, Value)> {
     scope_values
         .iter()
-        .filter(|(name, _)| scope_value_index(program, name).is_some())
+        .filter(|(name, _)| takes_scope_value(program, name))
         .map(|(name, value)| {
             let value = match program.input_port_type(name) {
                 Some(port) => polydat::convert::to_port(value.clone(), port).unwrap_or_else(|e| {
@@ -324,6 +337,13 @@ pub struct FiberBuilder {
     /// The fiber's main kernel — typically the activity-wide
     /// (workload / phase) program.
     main_kernel: Box<dyn Kernel>,
+    /// The phase's cursors, driving first ([`Self::bind_cursors`]).
+    cursor_names: Vec<String>,
+    /// [`Self::main_kernel`]'s ordinal inputs for them.
+    main_cursors: crate::cursor_ordinals::KernelCursors,
+    /// The other cursors' ordinals for the op run being dispatched
+    /// ([`Self::set_cursor_rows`]).
+    cursor_rows: crate::cursor_ordinals::CursorRows,
     /// The interpreter program [`Self::main_kernel`] runs or was
     /// imaged from.
     main_program: Arc<PolydatProgram>,
@@ -338,12 +358,11 @@ pub struct FiberBuilder {
     /// right after fiber spawn, before any cycle runs. Every op has one
     /// (SRD-121 B3).
     per_op: Vec<FiberOp>,
-    /// Pre-resolved input indices for each entry in
-    /// [`Self::scope_values`] against [`Self::main_kernel`].
-    /// `None` slots are scope values the main program doesn't
-    /// declare, or declares as a coordinate (silently skipped at
-    /// write time — matches the historical name-based-skip semantics).
-    scope_value_main_idx: Vec<Option<usize>>,
+    /// For each entry in [`Self::scope_values`], whether
+    /// [`Self::main_kernel`] takes it ([`takes_scope_value`]): a value
+    /// the main program does not declare, or declares as a coordinate,
+    /// is not re-applied at the stanza reset.
+    scope_value_main_taken: Vec<bool>,
     /// Whether some op is bound against a program of its own, and so
     /// reads the main kernel's outputs through its broadcast cells (see
     /// [`Self::set_source_item`]).
@@ -355,18 +374,20 @@ pub struct FiberBuilder {
 struct FiberOp {
     /// The kernel, bound under the fiber's main kernel, on any engine.
     kernel: Box<dyn Kernel>,
+    /// The kernel's ordinal inputs for the phase's cursors.
+    cursors: crate::cursor_ordinals::KernelCursors,
     /// The interpreter program the kernel runs or was imaged from,
-    /// which shares its input and output indices.
+    /// which lists its inputs and outputs.
     program: Arc<PolydatProgram>,
     /// The outputs whose cone contains a `Purity::SideChannel` node:
     /// the only ones the per-cycle "fire side effects" pass pulls, so a
     /// volatile metric reader is not re-evaluated every cycle to fire
     /// an effect it does not have.
-    side_effecting: Vec<usize>,
-    /// The input index of each of the fiber's scope values on this
-    /// program, parallel to [`FiberBuilder::scope_values`]. `None` for
-    /// a value the program has no input for, or takes as a coordinate.
-    scope_value_idx: Vec<Option<usize>>,
+    side_effecting: Vec<String>,
+    /// For each of the fiber's scope values, parallel to
+    /// [`FiberBuilder::scope_values`], whether this program takes it
+    /// ([`takes_scope_value`]).
+    scope_value_taken: Vec<bool>,
 }
 
 /// Validate that all bind points in op templates can be resolved.
@@ -482,16 +503,19 @@ impl FiberBuilder {
         let bindings = scope_bindings(&main_program, &scope_values);
         let main_kernel = polydat::kernel::bind_under(parent.kernel(), image, &bindings)
             .unwrap_or_else(|e| panic!("a fiber's main kernel failed to bind: {e}"));
-        let scope_value_main_idx = scope_values
+        let scope_value_main_taken = scope_values
             .iter()
-            .map(|(name, _)| scope_value_index(&main_program, name))
+            .map(|(name, _)| takes_scope_value(&main_program, name))
             .collect();
         Self {
             main_kernel,
+            cursor_names: Vec::new(),
+            main_cursors: Default::default(),
+            cursor_rows: Default::default(),
             main_program,
             scope_values,
             per_op: Vec::new(),
-            scope_value_main_idx,
+            scope_value_main_taken,
             needs_broadcast: false,
         }
     }
@@ -542,14 +566,14 @@ impl FiberBuilder {
                         .unwrap_or_else(|e| panic!("per-op kernel failed to bind: {e}"))
                 }
             };
-            let idx_vec: Vec<Option<usize>> = scope_values
+            let scope_value_taken: Vec<bool> = scope_values
                 .iter()
-                .map(|(name, _)| scope_value_index(program, name))
+                .map(|(name, _)| takes_scope_value(program, name))
                 .collect();
             for init_name in program.const_outputs() {
-                let Some(idx) = program.output_index(init_name) else {
+                if op_kernel.output_type(init_name).is_none() {
                     continue;
-                };
+                }
                 // Const warmup is best-effort: a const whose freeze
                 // fails here stays dirty and re-evals (or fails
                 // visibly) at its first per-cycle use. But the failure
@@ -557,7 +581,7 @@ impl FiberBuilder {
                 // goes to the session log so a broken const is
                 // diagnosable before the per-cycle path trips over it.
                 if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    op_kernel.pull_at(idx);
+                    op_kernel.pull(init_name);
                 })) {
                     let msg = payload
                         .downcast_ref::<&'static str>()
@@ -575,13 +599,17 @@ impl FiberBuilder {
             let side_effecting = program
                 .outputs_with_side_effects()
                 .iter()
-                .filter_map(|name| program.output_index(name))
+                .filter(|name| op_kernel.output_type(name).is_some())
+                .map(|name| name.to_string())
                 .collect();
+            let cursors =
+                crate::cursor_ordinals::KernelCursors::on(op_kernel.as_ref(), &self.cursor_names);
             per_op.push(FiberOp {
                 kernel: op_kernel,
+                cursors,
                 program: program.clone(),
                 side_effecting,
-                scope_value_idx: idx_vec,
+                scope_value_taken,
             });
         }
         // SRD-13f Push D: the main kernel publishes its outputs through
@@ -605,12 +633,21 @@ impl FiberBuilder {
     /// When `template_idx` is not an op [`Self::attach`] was given.
     pub fn cycle_wires(&mut self, template_idx: usize) -> crate::wires::CycleWires<'_> {
         let op = &mut self.per_op[template_idx];
-        crate::wires::CycleWires::over(op.kernel.as_mut(), op.program.clone())
+        let rows = crate::cursor_ordinals::RowCursors {
+            cursors: op.cursors.clone(),
+            rows: self.cursor_rows.clone(),
+        };
+        crate::wires::CycleWires::over(op.kernel.as_mut(), op.program.clone()).with_cursors(rows)
     }
 
     /// The cycle-time wire surface over this fiber's main kernel.
     pub fn main_wires(&mut self) -> crate::wires::CycleWires<'_> {
+        let rows = crate::cursor_ordinals::RowCursors {
+            cursors: self.main_cursors.clone(),
+            rows: self.cursor_rows.clone(),
+        };
         crate::wires::CycleWires::over(self.main_kernel.as_mut(), self.main_program.clone())
+            .with_cursors(rows)
     }
 
     /// This fiber's kernel for the op at `template_idx`.
@@ -646,18 +683,46 @@ impl FiberBuilder {
     /// every per-op-template kernel that declares them as
     /// coords. Each kernel binds its own input slot for `cycle`
     /// (cascaded from parent) so per-cycle propagation is a
-    /// per-kernel `set_inputs`, not a chain walk.
-    pub fn set_inputs(&mut self, coords: &[u64]) {
+    /// per-kernel `put_coordinates`, not a chain walk.
+    pub fn put_coordinates(&mut self, coords: &[u64]) {
         let main_n = coords.len().min(self.main_kernel.coord_count());
         if main_n > 0 {
-            self.main_kernel.set_inputs(&coords[..main_n]);
+            self.main_kernel.put_coordinates(&coords[..main_n]);
         }
         for op in &mut self.per_op {
             let n = coords.len().min(op.kernel.coord_count());
             if n > 0 {
-                op.kernel.set_inputs(&coords[..n]);
+                op.kernel.put_coordinates(&coords[..n]);
             }
         }
+    }
+
+    /// Bind the phase's cursors, the driving cursor first and then the
+    /// other targeted cursors (SRD 22, amendment 2026-12-15): each
+    /// kernel's ordinal inputs for them are resolved once, here, for
+    /// [`Self::set_source_item`] and [`Self::set_cursor_rows`] to write.
+    /// Called after [`Self::attach`]; a later `attach` keeps them.
+    pub(crate) fn bind_cursors(&mut self, cursors: Vec<String>) {
+        self.main_cursors =
+            crate::cursor_ordinals::KernelCursors::on(self.main_kernel.as_ref(), &cursors);
+        for op in &mut self.per_op {
+            op.cursors = crate::cursor_ordinals::KernelCursors::on(op.kernel.as_ref(), &cursors);
+        }
+        self.cursor_names = cursors;
+    }
+
+    /// The other cursors' ordinals for the op run about to be dispatched:
+    /// row 0's are written into every kernel now, and the op's wires
+    /// write each later row's as a batch advances to it
+    /// ([`Self::cycle_wires`]). An empty `rows` is a phase with no other
+    /// targeted cursor.
+    pub(crate) fn set_cursor_rows(&mut self, rows: crate::cursor_ordinals::CursorRows) {
+        self.main_cursors
+            .put_row(self.main_kernel.as_mut(), &rows, 0);
+        for op in &mut self.per_op {
+            op.cursors.put_row(op.kernel.as_mut(), &rows, 0);
+        }
+        self.cursor_rows = rows;
     }
 
     /// Feed a source item into the fiber's kernels.
@@ -674,15 +739,18 @@ impl FiberBuilder {
     /// op-template kernel that declares matching slots.
     pub fn set_source_item(&mut self, item: &polydat::iteration::source::SourceItem) {
         if self.main_kernel.coord_count() > 0 {
-            self.main_kernel.set_inputs(&[item.ordinal]);
+            self.main_kernel.put_coordinates(&[item.ordinal]);
         }
+        // The item is the driving cursor's: its ordinal is cursor 0's.
+        self.main_cursors
+            .put(self.main_kernel.as_mut(), 0, item.ordinal);
         // Source items carry typed values from their upstream
         // DataSource; one the slot's type cannot take, converted or
         // not, means the source produced an incompatible value, which
         // is a fail-loud condition.
         for (name, value) in &item.fields {
-            if let Some(idx) = self.main_program.find_input(name) {
-                crate::wires::write_input(self.main_kernel.as_mut(), idx, name, value.clone())
+            if self.main_program.find_input(name).is_some() {
+                crate::wires::write_input(self.main_kernel.as_mut(), name, value.clone())
                     .unwrap_or_else(|e| {
                         panic!("source item field '{name}' failed typed write: {e}")
                     });
@@ -696,11 +764,12 @@ impl FiberBuilder {
         // serving a memoized result. No host-side refresh call needed.
         for op in &mut self.per_op {
             if op.kernel.coord_count() > 0 {
-                op.kernel.set_inputs(&[item.ordinal]);
+                op.kernel.put_coordinates(&[item.ordinal]);
             }
+            op.cursors.put(op.kernel.as_mut(), 0, item.ordinal);
             for (name, value) in &item.fields {
-                if let Some(idx) = op.program.find_input(name) {
-                    crate::wires::write_input(op.kernel.as_mut(), idx, name, value.clone())
+                if op.program.find_input(name).is_some() {
+                    crate::wires::write_input(op.kernel.as_mut(), name, value.clone())
                         .unwrap_or_else(|e| {
                             panic!("source item field '{name}' failed typed write: {e}")
                         });
@@ -720,21 +789,21 @@ impl FiberBuilder {
     /// values survive the boundary.
     pub fn reset_captures(&mut self) {
         self.main_kernel.reset_inputs();
-        for ((name, value), idx_opt) in self
+        for ((name, value), &taken) in self
             .scope_values
             .iter()
-            .zip(self.scope_value_main_idx.iter())
+            .zip(self.scope_value_main_taken.iter())
         {
-            if let Some(idx) = idx_opt {
-                crate::wires::write_input(self.main_kernel.as_mut(), *idx, name, value.clone())
+            if taken {
+                crate::wires::write_input(self.main_kernel.as_mut(), name, value.clone())
                     .unwrap_or_else(|e| panic!("scope value '{name}' failed typed write: {e}"));
             }
         }
         for op in &mut self.per_op {
             op.kernel.reset_inputs();
-            for ((name, value), idx_opt) in self.scope_values.iter().zip(&op.scope_value_idx) {
-                if let Some(idx) = idx_opt {
-                    crate::wires::write_input(op.kernel.as_mut(), *idx, name, value.clone())
+            for ((name, value), &taken) in self.scope_values.iter().zip(&op.scope_value_taken) {
+                if taken {
+                    crate::wires::write_input(op.kernel.as_mut(), name, value.clone())
                         .unwrap_or_else(|e| panic!("scope value '{name}' failed typed write: {e}"));
                 }
             }
@@ -756,9 +825,7 @@ impl FiberBuilder {
     /// converted to its type (value dropped).
     pub fn capture(&mut self, name: &str, value: Value) -> bool {
         match self.main_program.find_input(name) {
-            Some(idx) => {
-                crate::wires::write_input(self.main_kernel.as_mut(), idx, name, value).is_ok()
-            }
+            Some(_) => crate::wires::write_input(self.main_kernel.as_mut(), name, value).is_ok(),
             None => false,
         }
     }
@@ -803,7 +870,7 @@ impl FiberBuilder {
                 program.input_names().len()
             );
         }
-        crate::wires::write_input(kernel.as_mut(), idx, name, value).is_ok()
+        crate::wires::write_input(kernel.as_mut(), name, value).is_ok()
     }
 
     /// SRD-68 Push 5d: position-indexed Rule 2 write-through commit.
@@ -853,8 +920,8 @@ impl FiberBuilder {
     /// No-op when the kernel has no side-effecting outputs.
     pub fn pull_all_op_template_outputs_for_idx(&mut self, template_idx: usize) {
         let op = &mut self.per_op[template_idx];
-        for &idx in &op.side_effecting {
-            let _ = op.kernel.pull_at(idx);
+        for name in &op.side_effecting {
+            let _ = op.kernel.pull(name);
         }
     }
 
@@ -916,7 +983,7 @@ mod tests {
         );
         asm.add_output("user_id", WireRef::node("user_id"));
         asm.add_output("hashed", WireRef::node("hashed"));
-        asm.compile().unwrap().into()
+        asm.compile_interpreter().unwrap().into()
     }
 
     /// A dispenser that does nothing: the fiber tests bind ops, they do
@@ -1043,7 +1110,7 @@ mod tests {
         asm.add_output("ticks", WireRef::node("ticks"));
         asm.mark_const_output("ticks");
 
-        let mut kernel = asm.compile().expect("compile");
+        let mut kernel = asm.compile_interpreter().expect("compile");
         // Plan B normally runs in the executor; for this unit test
         // we simulate it by pulling the init binding once on the
         // activation kernel.
@@ -1061,7 +1128,7 @@ mod tests {
         // returns the constant directly.
         for _ in 0..32 {
             let mut fiber = builder.create_fiber_builder();
-            fiber.set_inputs(&[0]);
+            fiber.put_coordinates(&[0]);
             let pulled = {
                 use crate::wires::WireSource as _;
                 fiber.main_wires().get("ticks").expect("ticks resolves")
@@ -1096,7 +1163,7 @@ h := mod(hash(cycle), 1000)
 ";
         let phase = Arc::new(ScopeKernel::compile(phase_src).expect("phase"));
         let reference_phase = Arc::new(ScopeKernel::from(
-            polydat::dsl::compile::compile_polydat_interpreter(phase_src).expect("reference phase"),
+            crate::interpreter_kernel(phase_src).expect("reference phase"),
         ));
 
         let mut op = SubcontextBuilder::under(phase.kernel());
@@ -1143,8 +1210,8 @@ scaled := h * 3 + 1
         assert!(on_interpreter(reference.per_op_kernel(0)));
 
         for cycle in [0, 1, 7, 1_000_003] {
-            fiber.set_inputs(&[cycle]);
-            reference.set_inputs(&[cycle]);
+            fiber.put_coordinates(&[cycle]);
+            reference.put_coordinates(&[cycle]);
             fiber.set_source_item(&polydat::iteration::source::SourceItem {
                 ordinal: cycle,
                 fields: Vec::new(),

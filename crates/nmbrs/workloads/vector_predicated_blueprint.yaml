@@ -220,7 +220,7 @@ phases:
       const full := prefiltered_neighbor_full_rows(prebuffered, suite_k)
       const empty := prefiltered_neighbor_empty_rows(prebuffered, suite_k)
       const ceiling := prefiltered_neighbor_recall_ceiling(prebuffered, suite_k)
-      ceiling_reaches_min_attainable := is_positive(f64_ge(ceiling, min_attainable))
+      ceiling_reaches_min_attainable := assert_positive(f64_ge(ceiling, min_attainable))
     ops:
       report:
         stmt: "{dataset}:{profile} prefiltered ground truth at k={suite_k}: {queries} queries, {full} with k neighbors, {empty} with none, recall ceiling {ceiling} (min_attainable {min_attainable})"
@@ -315,9 +315,9 @@ phases:
         effect: fail
     bindings: |
       cursor row = range(0, vector_count(prebuffered))
-      id := format_u64(row, 10)
-      train_vector := vector_at(prebuffered, row)
-      record := record_at(layout, row)
+      id := format_u64(row.ordinal, 10)
+      train_vector := vector_at(prebuffered, row.ordinal)
+      record := record_at(layout, row.ordinal)
     ops:
       insert:
         abstract:
@@ -355,14 +355,14 @@ phases:
     status_metrics: [recall*, latency*, cycles*]
     bindings: |
       cursor q = range(0, query_count(prebuffered))
-      query_vector := query_vector_at(prebuffered, q)
-      ground_truth := prefiltered_neighbor_live_indices_at(prebuffered, q)
-      admitted := admitted_rows_at(prebuffered, q)
+      query_vector := query_vector_at(prebuffered, q.ordinal)
+      ground_truth := prefiltered_neighbor_live_indices_at(prebuffered, q.ordinal)
+      admitted := admitted_rows_at(prebuffered, q.ordinal)
       admitted_count := admitted_rows_len(admitted)
     ops:
       select_ann_filtered:
         bindings: |
-          predicate := predicate_at(forms, q)
+          predicate := predicate_at(forms, q.ordinal)
         abstract:
           needs:
             query_vector: vec_f32
@@ -400,19 +400,19 @@ phases:
     bindings: |
       const form_keys := predicate_form_keys("{dataset}:{profile}")
       cursor q = range(0, query_count(prebuffered))
-      query_vector := query_vector_at(prebuffered, q)
-      ground_truth := prefiltered_neighbor_live_indices_at(prebuffered, q)
-      admitted := admitted_rows_at(prebuffered, q)
+      query_vector := query_vector_at(prebuffered, q.ordinal)
+      ground_truth := prefiltered_neighbor_live_indices_at(prebuffered, q.ordinal)
+      admitted := admitted_rows_at(prebuffered, q.ordinal)
       admitted_count := admitted_rows_len(admitted)
     ops:
       select_ann_filtered:
         # A cell expression reads the op's own scope, so the strata
         # are bound here beside the fragment.
         bindings: |
-          predicate := predicate_at(forms, q)
-          form := predicate_form_at(forms, q)
-          family := predicate_family_at(prebuffered, q)
-          band := predicate_band_at(prebuffered, q)
+          predicate := predicate_at(forms, q.ordinal)
+          form := predicate_form_at(forms, q.ordinal)
+          family := predicate_family_at(prebuffered, q.ordinal)
+          band := predicate_band_at(prebuffered, q.ordinal)
         abstract:
           needs:
             query_vector: vec_f32
@@ -442,14 +442,14 @@ phases:
     status_metrics: [recall*, latency*, cycles*]
     bindings: |
       cursor q = range(0, query_count(prebuffered))
-      query_vector := query_vector_at(prebuffered, q)
-      ground_truth := postfiltered_neighbor_live_indices_at(prebuffered, q)
-      admitted := admitted_rows_at(prebuffered, q)
+      query_vector := query_vector_at(prebuffered, q.ordinal)
+      ground_truth := postfiltered_neighbor_live_indices_at(prebuffered, q.ordinal)
+      admitted := admitted_rows_at(prebuffered, q.ordinal)
       admitted_count := admitted_rows_len(admitted)
     ops:
       select_ann_filtered:
         bindings: |
-          predicate := predicate_at(forms, q)
+          predicate := predicate_at(forms, q.ordinal)
         abstract:
           needs:
             query_vector: vec_f32
@@ -475,8 +475,8 @@ phases:
     status_metrics: [recall*, latency*, cycles*]
     bindings: |
       cursor q = range(0, query_count(prebuffered))
-      query_vector := query_vector_at(prebuffered, q)
-      ground_truth := neighbor_live_indices_at(prebuffered, q)
+      query_vector := query_vector_at(prebuffered, q.ordinal)
+      ground_truth := neighbor_live_indices_at(prebuffered, q.ordinal)
     ops:
       select_ann:
         abstract:

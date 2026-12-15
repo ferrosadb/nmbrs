@@ -11,7 +11,7 @@
 #     overridable on the CLI (`keycount=10000000`), and
 #     shadowable per scenario subtree via `set:`. Params flow
 #     into bindings as typed const wires — no macro layer.
-#   - Validated at startup: `is_positive(...)` guards reject
+#   - Validated at startup: `assert_positive(...)` guards reject
 #     zero/garbage values with a named diagnostic before any
 #     op runs.
 #   - Partition-aware rampup: `cursor=` slices the key range
@@ -109,10 +109,10 @@ phases:
     concurrency: "{concurrency}"
     errors: "count,retry"
     bindings: |
-      const keys := is_positive(keycount)
+      const keys := assert_positive(keycount)
       cursor row = range(0, keys) over cursor
-      seq_key   := format_u64(row, 10)
-      seq_value := format_u64(u64_mod(hash(row), is_positive(valuecount)), 10)
+      seq_key   := format_u64(row.ordinal, 10)
+      seq_value := format_u64(u64_mod(hash(row.ordinal), assert_positive(valuecount)), 10)
     ops:
       rampup_insert:
         consistency: "{write_cl}"
@@ -129,8 +129,8 @@ phases:
     concurrency: "{concurrency}"
     bindings: |
       cursor op = until_elapsed(main_chunk, main_ms)
-      rw_key   := format_u64(u64_mod(hash(op), is_positive(keycount)), 10)
-      rw_value := format_u64(u64_mod(hash(hash(op)), is_positive(valuecount)), 10)
+      rw_key   := format_u64(u64_mod(hash(op.ordinal), assert_positive(keycount)), 10)
+      rw_value := format_u64(u64_mod(hash(hash(op.ordinal)), assert_positive(valuecount)), 10)
     ops:
       main_select:
         ratio: 5

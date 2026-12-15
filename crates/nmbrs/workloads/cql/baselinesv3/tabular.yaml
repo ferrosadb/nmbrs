@@ -108,19 +108,19 @@ phases:
     concurrency: "{concurrency}"
     errors: "count,retry"
     bindings: |
-      const parts         := is_positive(partcount)
-      const rows_per_part := is_positive(partsize)
+      const parts         := assert_positive(partcount)
+      const rows_per_part := assert_positive(partsize)
       cursor row = range(0, u64_mul(parts, rows_per_part)) over cursor
-      part_layout  := format_u64(u64_div(row, rows_per_part), 8)
-      clust_layout := format_u64(u64_mod(row, rows_per_part), 8)
-      data0 := hashed_lorem_extract(hash(u64_add(row, 1)), 9,   11)
-      data1 := hashed_lorem_extract(hash(u64_add(row, 2)), 18,  22)
-      data2 := hashed_lorem_extract(hash(u64_add(row, 3)), 27,  33)
-      data3 := hashed_lorem_extract(hash(u64_add(row, 4)), 45,  55)
-      data4 := hashed_lorem_extract(hash(u64_add(row, 5)), 72,  88)
-      data5 := hashed_lorem_extract(hash(u64_add(row, 6)), 117, 143)
-      data6 := hashed_lorem_extract(hash(u64_add(row, 7)), 189, 231)
-      data7 := hashed_lorem_extract(hash(u64_add(row, 8)), 306, 374)
+      part_layout  := format_u64(u64_div(row.ordinal,rows_per_part), 8)
+      clust_layout := format_u64(u64_mod(row.ordinal,rows_per_part), 8)
+      data0 := hashed_lorem_extract(hash(u64_add(row.ordinal,1)), 9,   11)
+      data1 := hashed_lorem_extract(hash(u64_add(row.ordinal,2)), 18,  22)
+      data2 := hashed_lorem_extract(hash(u64_add(row.ordinal,3)), 27,  33)
+      data3 := hashed_lorem_extract(hash(u64_add(row.ordinal,4)), 45,  55)
+      data4 := hashed_lorem_extract(hash(u64_add(row.ordinal,5)), 72,  88)
+      data5 := hashed_lorem_extract(hash(u64_add(row.ordinal,6)), 117, 143)
+      data6 := hashed_lorem_extract(hash(u64_add(row.ordinal,7)), 189, 231)
+      data7 := hashed_lorem_extract(hash(u64_add(row.ordinal,8)), 306, 374)
     ops:
       rampup_insert:
         consistency: "{write_cl}"
@@ -139,22 +139,22 @@ phases:
   main:
     concurrency: "{concurrency}"
     bindings: |
-      const parts         := is_positive(partcount)
-      const rows_per_part := is_positive(partsize)
-      const spread        := in_range(limit_spread, 1, 10000)
+      const parts         := assert_positive(partcount)
+      const rows_per_part := assert_positive(partsize)
+      const spread        := assert_in_range(limit_spread, 1, 10000)
       cursor op = until_elapsed(main_chunk, main_ms)
-      part_write  := format_u64(u64_mod(hash(op), parts), 8)
-      clust_write := format_u64(u64_mod(hash(u64_add(op, 1)), rows_per_part), 8)
-      part_read   := format_u64(u64_mod(hash(u64_add(op, 2)), parts), 8)
-      read_limit  := u64_add(u64_mod(hash(u64_add(op, 3)), spread), 1)
-      data0 := hashed_lorem_extract(hash(u64_add(op, 11)), 9,   11)
-      data1 := hashed_lorem_extract(hash(u64_add(op, 12)), 18,  22)
-      data2 := hashed_lorem_extract(hash(u64_add(op, 13)), 27,  33)
-      data3 := hashed_lorem_extract(hash(u64_add(op, 14)), 45,  55)
-      data4 := hashed_lorem_extract(hash(u64_add(op, 15)), 72,  88)
-      data5 := hashed_lorem_extract(hash(u64_add(op, 16)), 117, 143)
-      data6 := hashed_lorem_extract(hash(u64_add(op, 17)), 189, 231)
-      data7 := hashed_lorem_extract(hash(u64_add(op, 18)), 306, 374)
+      part_write  := format_u64(u64_mod(hash(op.ordinal), parts), 8)
+      clust_write := format_u64(u64_mod(hash(u64_add(op.ordinal,1)), rows_per_part), 8)
+      part_read   := format_u64(u64_mod(hash(u64_add(op.ordinal,2)), parts), 8)
+      read_limit  := u64_add(u64_mod(hash(u64_add(op.ordinal,3)), spread), 1)
+      data0 := hashed_lorem_extract(hash(u64_add(op.ordinal,11)), 9,   11)
+      data1 := hashed_lorem_extract(hash(u64_add(op.ordinal,12)), 18,  22)
+      data2 := hashed_lorem_extract(hash(u64_add(op.ordinal,13)), 27,  33)
+      data3 := hashed_lorem_extract(hash(u64_add(op.ordinal,14)), 45,  55)
+      data4 := hashed_lorem_extract(hash(u64_add(op.ordinal,15)), 72,  88)
+      data5 := hashed_lorem_extract(hash(u64_add(op.ordinal,16)), 117, 143)
+      data6 := hashed_lorem_extract(hash(u64_add(op.ordinal,17)), 189, 231)
+      data7 := hashed_lorem_extract(hash(u64_add(op.ordinal,18)), 306, 374)
     ops:
       main_select_all:
         ratio: 1

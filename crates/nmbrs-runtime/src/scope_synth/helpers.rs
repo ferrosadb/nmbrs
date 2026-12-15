@@ -26,23 +26,23 @@ use std::collections::HashSet;
 use polydat::ast::{PortType, Value};
 
 /// The `extern` type a scope declares for a workload-param string
-/// value: the type of the literal the workload params kernel emits for
-/// it (`crate::params::render_workload_params_source`), which is
+/// value: the type polydat gives the literal the workload params kernel
+/// emits for it ([`format_workload_param_as_polydat_literal`]), which is
 /// the parent every such extern reads through. The two must agree, or
-/// the binding is refused at construction.
+/// the binding is refused at construction, so the type is read from
+/// polydat rather than guessed: a number is `u64` / `f64`, an array
+/// literal a typed list (`[1.0, 2.0]` is `vec_f64`), and everything
+/// else, `true` and `false` included, a string.
 ///
-/// Numeric values are `u64` / `f64`; everything else, `true` and
-/// `false` included, is a string literal there and so `str` here.
-/// The type prints as its keyword where the declaration is written.
+/// A literal polydat refuses (an array with an element that is not a
+/// literal) is refused where the params kernel is built, naming it; the
+/// `str` given for it here is never the type a run declares.
 pub fn workload_param_port_type(value: &str) -> PortType {
-    let trimmed = value.trim();
-    if trimmed.parse::<u64>().is_ok() {
-        PortType::U64
-    } else if trimmed.parse::<f64>().is_ok() {
-        PortType::F64
-    } else {
-        PortType::Str
-    }
+    let literal = format_workload_param_as_polydat_literal(value);
+    polydat::dsl::eval_const_expr(&literal)
+        .ok()
+        .and_then(|v| v.port_type())
+        .unwrap_or(PortType::Str)
 }
 
 /// Format a typed [`Value`] as a Polydat source literal — strict
@@ -100,21 +100,89 @@ pub fn format_value_as_polydat_literal(v: &Value) -> String {
     }
 }
 
-/// Format a workload-param string value as a Polydat literal.
+/// Format a workload-param string value as a Polydat literal: the one
+/// rule every workload param is written into a program by, the workload
+/// params kernel (`params::render_workload_params_source`) and
+/// each scope that re-declares a param as a `const` alike.
 ///
-/// Numeric inputs pass through untouched; non-numeric inputs get
-/// wrapped in double quotes (with `\` / `"` escaping). The lexer
-/// has no boolean token kind, so a bare `false` would parse as
-/// an identifier (wire reference) and break kernel compilation;
-/// this routes through the string path.
+/// - A number passes through as written (`u64` / `f64`).
+/// - A polydat-quoted string `"…"` passes through (the YAML carrier was
+///   `'"value"'`; the polydat quotes survived).
+/// - A polydat array literal `[…]` passes through (a YAML array
+///   flattened through `format_jval_as_polydat_literal`), a typed list.
+/// - Anything else, a bare identifier-shaped token or `true` / `false`
+///   included, is a string literal, `\` and `"` escaped. A workload
+///   param is text: a param has no outer scope to name a wire in, and
+///   `true` stays the string a consumer compares with `str_eq`.
 pub fn format_workload_param_as_polydat_literal(value: &str) -> String {
     let trimmed = value.trim();
     if trimmed.parse::<u64>().is_ok() || trimmed.parse::<f64>().is_ok() {
-        trimmed.to_string()
-    } else {
-        let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-        format!("\"{escaped}\"")
+        return trimmed.to_string();
     }
+    if is_polydat_quoted_string(trimmed) || is_polydat_array_literal(trimmed) {
+        return trimmed.to_string();
+    }
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+/// Whether `s` is one polydat string literal: quoted, with no unescaped
+/// quote inside.
+fn is_polydat_quoted_string(s: &str) -> bool {
+    if s.len() < 2 || !s.starts_with('"') || !s.ends_with('"') {
+        return false;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 1;
+    let last = bytes.len() - 1;
+    while i < last {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Whether `s` is one bracketed polydat array literal, its brackets
+/// balanced outside string elements.
+fn is_polydat_array_literal(s: &str) -> bool {
+    if !s.starts_with('[') || !s.ends_with(']') {
+        return false;
+    }
+    let mut depth: i32 = 0;
+    let mut in_string = false;
+    let mut escape = false;
+    for c in s.chars() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if in_string {
+            if c == '\\' {
+                escape = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 /// Convert a scalar [`Value`] to its workload-param string form.
@@ -217,6 +285,9 @@ mod tests {
             ("flag_t", "true"),
             ("flag_f", "false"),
             ("name", "example"),
+            ("floats", "[1.0, 2.0]"),
+            ("counts", "[1, 2]"),
+            ("quoted", "\"a b\""),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -228,7 +299,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} must resolve"))
                 .port_type();
             assert_eq!(
-                workload_param_port_type(value),
+                Some(workload_param_port_type(value)),
                 produced,
                 "{name} = {value}"
             );

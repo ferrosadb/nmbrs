@@ -178,22 +178,29 @@ mod tests {
         );
         assert_eq!(names, vec!["id", "tag"]);
     }
-    use polydat::dsl::compile::compile_polydat_interpreter;
+
+    /// The interpreter kernel of `source` under default compile options.
+    fn interpreter_kernel(
+        source: &str,
+    ) -> Result<polydat::kernel::PolydatKernel, polydat::KernelError> {
+        polydat::dsl::compile_interpreter(source, &polydat::dsl::CompileOptions::default())
+    }
 
     /// A phase constant is written into the statement; a coordinate
     /// is the cycle's own input and is bound, whatever position the
     /// kernel is at when the statement is built.
     #[test]
     fn a_coordinate_is_never_structural() {
-        let program = compile_polydat_interpreter(
+        let program = interpreter_kernel(
             "input row: u64\n\
              extern table: str = \"t\"\n\
              id := row\n",
         )
         .expect("compiles")
-        .into_program();
+        .program()
+        .clone();
         let mut kernel = polydat::KernelProgram::create_kernel(program);
-        kernel.set_inputs(&[7]);
+        kernel.put_coordinates(&[7]);
         assert_eq!(structural_value(&*kernel, "row"), None);
         assert!(structural_value(&*kernel, "table").is_some());
     }

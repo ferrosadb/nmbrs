@@ -479,7 +479,7 @@ phases:
     adapter: stdout
     cycles: 1
     bindings: |
-      checked := is_positive(mul(cycle, 0))
+      checked := assert_positive(mul(cycle, 0))
     ops:
       o:
         op: "c={checked}"
@@ -491,11 +491,11 @@ phases:
         "a panicking binding must fail the run, stderr={stderr}"
     );
     assert!(
-        stderr.contains("is_positive"),
+        stderr.contains("assert_positive"),
         "original panic body names the violated predicate: {stderr}"
     );
     assert!(
-        stderr.contains("in node"),
+        stderr.contains("in 'checked' (assert_positive)"),
         "enriched context (node name) expected: {stderr}"
     );
     assert!(

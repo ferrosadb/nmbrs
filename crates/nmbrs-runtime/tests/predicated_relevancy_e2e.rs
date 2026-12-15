@@ -27,7 +27,12 @@ use nmbrs_runtime::wires::WireSource;
 use polydat::ast::{SliceArc, Value};
 use polydat::dataset_value::DatasetValue;
 use polydat::dataset_value::vectordata::ground_truth::OrdinalSet;
-use polydat::dsl::compile::compile_polydat_interpreter;
+/// The interpreter kernel of `source` under default compile options.
+fn interpreter_kernel(
+    source: &str,
+) -> Result<polydat::kernel::PolydatKernel, polydat::KernelError> {
+    polydat::dsl::compile_interpreter(source, &polydat::dsl::CompileOptions::default())
+}
 use polydat::kernel::PolydatProgram;
 
 /// A result body of rows with one `key` column, as a CQL
@@ -109,9 +114,10 @@ impl WireSource for CycleValues {
 /// A program declaring the three wires, so the wrapper's
 /// construction-time pull registration finds them.
 fn program() -> Arc<PolydatProgram> {
-    compile_polydat_interpreter(PROBE_WIRES)
+    interpreter_kernel(PROBE_WIRES)
         .expect("the wires a predicated probe reads")
-        .into_program()
+        .program()
+        .clone()
 }
 
 /// The wires a predicated probe reads.
@@ -125,7 +131,7 @@ const PROBE_WIRES: &str = "input cycle: u64\n\
 /// from and resolves its names against.
 fn bind_op_under(source: &str) -> OpBinding {
     nmbrs_runtime::synthesis::OpBuilder::new(
-        compile_polydat_interpreter(source).expect("the phase compiles"),
+        interpreter_kernel(source).expect("the phase compiles"),
     )
     .bind_op("op")
 }

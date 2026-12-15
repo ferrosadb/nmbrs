@@ -86,7 +86,7 @@ Any field that accepts a Polydat text block accepts either form:
 # String form — raw Polydat source.
 bindings: |
   cursor q = range(0, n)
-  query := query_at(prebuffered, q)
+  query := query_at(prebuffered, q.ordinal)
 
 # Map form — sugar that desugars to one `name := source` line per entry.
 bindings:

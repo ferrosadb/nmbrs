@@ -3742,11 +3742,10 @@ async fn run_do_loop(
     loop {
         // Set the counter on the persistent kernel.
         if let Some(c) = counter
-            && let Some(idx) = loop_kernel.program().find_input(c)
+            && loop_kernel.program().find_input(c).is_some()
         {
             crate::wires::write_input(
                 loop_kernel.kernel_mut(),
-                idx,
                 c,
                 polydat::ast::Value::U64(counter_value),
             )
@@ -4840,23 +4839,16 @@ async fn run_phase_inner(
             };
             let overridden = !chosen.is_empty();
             for (ov, _dialect) in chosen {
-                use crate::wires::HostWriteError;
-                use polydat::kernel::WriteError;
                 // The CLI value is text; the param slot may be any
                 // type (a `u64` param overridden with "100"), so the
-                // write converts it to the slot's declared type.
-                let written = match kernel.input_index(&ov.param) {
-                    Some(idx) => crate::wires::write_input(
-                        kernel.kernel_mut(),
-                        idx,
-                        &ov.param,
-                        polydat::ast::Value::Str(ov.value.clone().into()),
-                    ),
-                    None => Err(HostWriteError::Write(WriteError::UnknownWire {
-                        key: ov.param.clone(),
-                        known: Vec::new(),
-                    })),
-                };
+                // write converts it to the slot's declared type. A
+                // param with no input is refused by the write
+                // (`WriteError::UnknownWire`).
+                let written = crate::wires::write_input(
+                    kernel.kernel_mut(),
+                    &ov.param,
+                    polydat::ast::Value::Str(ov.value.clone().into()),
+                );
                 match written {
                     Ok(()) => {
                         crate::diag!(
@@ -4869,7 +4861,9 @@ async fn run_phase_inner(
                             ov.param
                         );
                     }
-                    Err(HostWriteError::Write(WriteError::UnknownWire { .. })) => {
+                    Err(crate::wires::HostWriteError::Write(
+                        polydat::kernel::WriteError::UnknownWire { .. },
+                    )) => {
                         if ov.pattern.is_exact_literal() {
                             crate::diag!(
                                 crate::observer::LogLevel::Warn,
@@ -4916,64 +4910,58 @@ async fn run_phase_inner(
         let mut runtime_min_passes: HashMap<String, u64> = HashMap::new();
         let mut runtime_min_count: HashMap<String, u64> = HashMap::new();
         let mut runtime_delta: HashMap<String, u64> = HashMap::new();
-        // SRD 71: per-cursor narrowed `(start_ord, end_ord)` from the
-        // `over` clause's resolved partition. Empty when the cursor
-        // wasn't declared with an `over` clause.
+        // Per-cursor `[start_ord, end_ord)` a cursor's source walks when it
+        // is not `[0, extent)`: a `range(start, end)` whose start is not 0,
+        // and (SRD 71) the `over` clause's resolved partition, offset by
+        // that start. Absent for a cursor that walks its extent from 0.
         let mut runtime_partition: HashMap<String, (u64, u64)> = HashMap::new();
-        // One resolved cursor spec: (name, extent-output wires,
-        // extent limit, cursor kind, partition-output wire).
-        type CursorSpec = (
-            String,
-            Option<(String, String)>,
-            Option<u64>,
-            polydat::iteration::source::CursorKind,
-            Option<String>,
-        );
-        let cursor_specs: Vec<CursorSpec> = kernel
-            .program()
-            .cursor_schemas()
-            .iter()
-            .map(|s| {
-                (
-                    s.name.clone(),
-                    s.extent_outputs.clone(),
-                    s.extent_limit,
-                    s.cursor_kind.clone(),
-                    s.partition_output.clone(),
-                )
-            })
-            .collect();
-        for (name, outputs, limit, cursor_kind, partition_output) in cursor_specs {
-            if let Some((start_out, end_out)) = outputs {
-                let start = kernel.pull(&start_out).as_u64();
-                let end = kernel.pull(&end_out).as_u64();
-                let extent = end.saturating_sub(start);
-                let final_extent = limit.map(|l| extent.min(l)).unwrap_or(extent);
-                runtime_extents.insert(name.clone(), final_extent);
+        let cursor_schemas: Vec<polydat::iteration::source::SourceSchema> =
+            kernel.program().cursor_schemas().to_vec();
+        for schema in cursor_schemas {
+            let name = schema.name.clone();
+            let cursor_kind = schema.cursor_kind.clone();
+            // The cursor's `[start, end)`: the schema's own when the build
+            // knew both bounds, else the bounds pulled now that the externs
+            // are bound, clamped as the schema clamps its own.
+            let range = match &schema.extent_outputs {
+                Some((start_out, end_out)) => {
+                    let start = kernel.pull(start_out).try_as_u64();
+                    let end = kernel.pull(end_out).try_as_u64();
+                    let (Some(start), Some(end)) = (start, end) else {
+                        return crate::phase_outcome::Outcome::failed().with_reason(format!(
+                            "{polydat_context}: cursor '{name}': its range bounds have no \
+                             value (start {start:?}, end {end:?}); a bound reading data \
+                             that could not be loaded has none"
+                        ));
+                    };
+                    Some(schema.limited_range(start, end))
+                }
+                None => schema.range.clone(),
+            };
+            let mut range_start = 0u64;
+            if let Some(range) = &range {
+                runtime_extents.insert(name.clone(), range.end - range.start);
+                if range.start > 0
+                    && matches!(cursor_kind, polydat::iteration::source::CursorKind::Range)
+                {
+                    range_start = range.start;
+                    runtime_partition.insert(name.clone(), (range.start, range.end));
+                }
             }
             // SRD 71: resolve the `over` expression now that externs
             // are populated. Accepts a string spec (parsed on the
             // fly), or any Partition / PartitionSpec / PartitionList
             // value flowing through Value::Ext.
-            if let Some(out) = &partition_output {
+            if let Some(out) = &schema.partition_output {
                 let value = kernel.pull(out);
-                let cursor_extent = runtime_extents.get(&name).copied().unwrap_or_else(|| {
-                    kernel
-                        .program()
-                        .cursor_schemas()
-                        .iter()
-                        .find(|s| s.name == name)
-                        .and_then(|s| s.extent)
-                        .unwrap_or(0)
-                });
+                let cursor_extent = runtime_extents.get(&name).copied().unwrap_or(0);
                 // Writes one of the `<source>__cursor*` slots by
                 // name; looking the slots up by name is the
                 // contract from process_cursor.
                 let mut write_slot = |suffix: &str, v: polydat::ast::Value| {
                     let slot = format!("{name}__cursor{suffix}");
-                    if let Some(idx) = kernel.program().find_input(&slot)
-                        && let Err(e) =
-                            crate::wires::write_input(kernel.kernel_mut(), idx, &slot, v)
+                    if kernel.program().find_input(&slot).is_some()
+                        && let Err(e) = crate::wires::write_input(kernel.kernel_mut(), &slot, v)
                     {
                         crate::diag!(
                             crate::observer::LogLevel::Warn,
@@ -4988,8 +4976,13 @@ async fn run_phase_inner(
                     Ok(Some(partition)) => {
                         // Narrow the source factory's range using
                         // the partition's bounds.
-                        runtime_partition
-                            .insert(name.clone(), (partition.start_ord, partition.end_ord));
+                        runtime_partition.insert(
+                            name.clone(),
+                            (
+                                range_start + partition.start_ord,
+                                range_start + partition.end_ord,
+                            ),
+                        );
                         // Write the resolved Partition into the
                         // `<source>__cursor` input slot so downstream
                         // partition-typed nodes (mod_in, cardinality,
@@ -5002,8 +4995,14 @@ async fn run_phase_inner(
                         write_slot("__partition_count", PValue::U64(partition.count.max(1)));
                         write_slot("__start_pct", PValue::F64(partition.start_pct));
                         write_slot("__end_pct", PValue::F64(partition.end_pct));
-                        write_slot("__start_ordinal", PValue::U64(partition.start_ord));
-                        write_slot("__end_ordinal", PValue::U64(partition.end_ord));
+                        write_slot(
+                            "__start_ordinal",
+                            PValue::U64(range_start + partition.start_ord),
+                        );
+                        write_slot(
+                            "__end_ordinal",
+                            PValue::U64(range_start + partition.end_ord),
+                        );
                         // SRD 71 §"Status / report integration":
                         // the phase-status banner reflects
                         // partition iteration — 1-based index for
@@ -5375,152 +5374,35 @@ async fn run_phase_inner(
         }
     };
 
-    // If the compiled kernel declares cursors, create a source factory
-    // from the first cursor's schema (name + extent). Otherwise the
-    // Activity falls back to a range source named "cycles".
-    let source_factory: Option<Arc<dyn polydat::iteration::source::DataSourceFactory>> = {
+    // One source per targeted cursor (SRD 22, amendment 2026-12-15): the
+    // driving cursor's reservation is the phase's cycle sequence; the
+    // other targeted cursors advance beside it. A phase that declares no
+    // cursor falls back to a range source named "cycles" in the Activity.
+    let phase_cursors = {
         let program = iter_op_builder.program();
-        let schemas = program.cursor_schemas();
-        if let Some(schema) = schemas.first() {
-            // Prefer the runtime-resolved extent (computed above after
-            // iter-var externs were bound) over the schema's
-            // compile-time extent — the latter is None when the
-            // cursor's `range(...)` bounds depend on wire-bound
-            // externs like `vector_count("{dataset}:{profile}")`.
-            let extent = runtime_cursor_extents
-                .get(&schema.name)
-                .copied()
-                .or(schema.extent)
-                .unwrap_or(phase_cycles);
-            // SRD 71: narrow `[0, extent)` to `[start_ord, end_ord)`
-            // when the cursor was declared with `over`. Falls back
-            // to the full range when no narrowing applies.
-            let partitioned = runtime_cursor_partition.contains_key(&schema.name);
-            let (range_start, range_end) = runtime_cursor_partition
-                .get(&schema.name)
-                .copied()
-                .unwrap_or((0, extent));
-            let effective_extent = range_end.saturating_sub(range_start);
-            use polydat::iteration::source as src;
-            // For the extending kinds, the declared `base` (the
-            // per-pass chunk size, carried in `extent`) keeps its
-            // meaning under partition narrowing: the source walks
-            // base-sized chunks within `[start_ord, end_ord)` and
-            // the partition end is a hard cap (`bounded`), per
-            // SRD 71 §"Interaction with existing cursor surface".
-            // A base larger than the partition clamps to it.
-            let chunk = extent.min(effective_extent);
-            // Effective extension delta — `runtime_cursor_delta`
-            // when the workload supplied an explicit `delta` arg,
-            // else the (possibly clamped) base chunk.
-            let delta = runtime_cursor_delta
-                .get(&schema.name)
-                .copied()
-                .unwrap_or(chunk);
-            // Apply the partition cap to an extending factory.
-            let bound = |f: src::ExtendingRangeSourceFactory| {
-                if partitioned { f.bounded(range_end) } else { f }
-            };
-            match &schema.cursor_kind {
-                src::CursorKind::Range => Some(Arc::new(src::RangeSourceFactory::named(
-                    &schema.name,
-                    range_start,
-                    range_end,
-                ))
-                    as Arc<dyn src::DataSourceFactory>),
-                src::CursorKind::ExtendingTimed { .. } => {
-                    let min_ms = runtime_cursor_min_ms
-                        .get(&schema.name)
-                        .copied()
-                        .unwrap_or(0);
-                    let policy: Arc<dyn src::ExtensionPolicy> =
-                        Arc::new(src::UntilElapsedPolicy { min_ms, delta });
-                    Some(Arc::new(bound(src::ExtendingRangeSourceFactory::new(
-                        &schema.name,
-                        range_start,
-                        chunk,
-                        policy,
-                    ))) as Arc<dyn src::DataSourceFactory>)
-                }
-                src::CursorKind::ExtendingPasses { .. } => {
-                    let min_passes = runtime_cursor_min_passes
-                        .get(&schema.name)
-                        .copied()
-                        .unwrap_or(0);
-                    let policy: Arc<dyn src::ExtensionPolicy> =
-                        Arc::new(src::UntilPassesPolicy { min_passes, delta });
-                    Some(Arc::new(bound(src::ExtendingRangeSourceFactory::new(
-                        &schema.name,
-                        range_start,
-                        chunk,
-                        policy,
-                    ))) as Arc<dyn src::DataSourceFactory>)
-                }
-                src::CursorKind::ExtendingCount { .. } => {
-                    let min_count = runtime_cursor_min_count
-                        .get(&schema.name)
-                        .copied()
-                        .unwrap_or(0);
-                    let policy: Arc<dyn src::ExtensionPolicy> =
-                        Arc::new(src::UntilCountPolicy { min_count, delta });
-                    Some(Arc::new(bound(src::ExtendingRangeSourceFactory::new(
-                        &schema.name,
-                        range_start,
-                        chunk,
-                        policy,
-                    ))) as Arc<dyn src::DataSourceFactory>)
-                }
-                src::CursorKind::ExtendingElapsedAndPasses { .. } => {
-                    let min_ms = runtime_cursor_min_ms
-                        .get(&schema.name)
-                        .copied()
-                        .unwrap_or(0);
-                    let min_passes = runtime_cursor_min_passes
-                        .get(&schema.name)
-                        .copied()
-                        .unwrap_or(0);
-                    let elapsed: Arc<dyn src::ExtensionPolicy> =
-                        Arc::new(src::UntilElapsedPolicy { min_ms, delta });
-                    let passes: Arc<dyn src::ExtensionPolicy> =
-                        Arc::new(src::UntilPassesPolicy { min_passes, delta });
-                    let policy: Arc<dyn src::ExtensionPolicy> = Arc::new(src::AndPolicy {
-                        policies: vec![elapsed, passes],
-                    });
-                    Some(Arc::new(bound(src::ExtendingRangeSourceFactory::new(
-                        &schema.name,
-                        range_start,
-                        chunk,
-                        policy,
-                    ))) as Arc<dyn src::DataSourceFactory>)
-                }
-                src::CursorKind::ExtendingElapsedOrPasses { .. } => {
-                    let min_ms = runtime_cursor_min_ms
-                        .get(&schema.name)
-                        .copied()
-                        .unwrap_or(0);
-                    let min_passes = runtime_cursor_min_passes
-                        .get(&schema.name)
-                        .copied()
-                        .unwrap_or(0);
-                    let elapsed: Arc<dyn src::ExtensionPolicy> =
-                        Arc::new(src::UntilElapsedPolicy { min_ms, delta });
-                    let passes: Arc<dyn src::ExtensionPolicy> =
-                        Arc::new(src::UntilPassesPolicy { min_passes, delta });
-                    let policy: Arc<dyn src::ExtensionPolicy> = Arc::new(src::OrPolicy {
-                        policies: vec![elapsed, passes],
-                    });
-                    Some(Arc::new(bound(src::ExtendingRangeSourceFactory::new(
-                        &schema.name,
-                        range_start,
-                        chunk,
-                        policy,
-                    ))) as Arc<dyn src::DataSourceFactory>)
-                }
-            }
-        } else {
-            None
-        }
+        let op_names: Vec<&str> = op_sequence
+            .templates()
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        let programs = iter_op_builder.bound_programs(op_names);
+        crate::cursor_sources::phase_cursors(
+            program.cursor_schemas(),
+            &programs,
+            &crate::cursor_sources::CursorRuntime {
+                extents: &runtime_cursor_extents,
+                min_ms: &runtime_cursor_min_ms,
+                min_passes: &runtime_cursor_min_passes,
+                min_count: &runtime_cursor_min_count,
+                delta: &runtime_cursor_delta,
+                partition: &runtime_cursor_partition,
+                phase_cycles,
+            },
+        )
     };
+    let source_factory: Option<Arc<dyn polydat::iteration::source::DataSourceFactory>> =
+        phase_cursors.driving.as_ref().map(|c| c.factory.clone());
+    let other_cursors = phase_cursors.others;
 
     // Capture progress info before source_factory is moved into config
     let progress_extent = source_factory
@@ -5990,6 +5872,7 @@ async fn run_phase_inner(
         tries_backoff: phase.tries_backoff.clone(),
         stanza_concurrency: 1,
         source_factory,
+        other_cursors,
         // Same plumbing as the workload-level activity build —
         // see runner.rs. Per-phase activity gets the live
         // suppression flag so a TUI dismissal mid-run resumes
@@ -7313,10 +7196,9 @@ fn emit_phase_metrics(
     // op that ran before it (as an extern it was set only here, so ops read the
     // 0 default). This remains only for a workload that declares the extern by
     // hand; a program without the input is the normal case and no-ops.
-    if let Some(idx) = k.program().find_input("phase_start") {
+    if k.program().find_input("phase_start").is_some() {
         crate::wires::write_input(
             k.kernel_mut(),
-            idx,
             "phase_start",
             Value::U64(phase_start_epoch_ms),
         )

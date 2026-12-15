@@ -78,7 +78,7 @@ Following the latency analysis in SRD 112, the hashing domain was refactored to 
    * **IR Emission:** 3 `imul` + 3 `bxor` + 3 `ushr_imm` native Cranelift instructions emitted directly into the JIT stream with zero heap allocation, zero stack spilling, and zero `extern "C"` trampolines.
    * **Derived Bounded Nodes:** `hash_range(x, max)` and `hash_interval(x, min, max)` inline `SplitMix64` combined with native integer modulo (`urem`) and floating-point interpolation (`fcvt_from_uint`, `fdiv`, `fmul`, `fadd`), completely eliminating function call dispatch.
 2. **Canonical Digest Hashing:**
-   * **`xxhash3(x)` / `xxh3(x)`:** Explicit canonical xxHash3 digest nodes retained for workloads requiring exact algorithmic output compatibility against external systems, calling into the standard library implementation via `extern "C"`.
+   * **`xxhash3(x)`:** Explicit canonical xxHash3 digest nodes retained for workloads requiring exact algorithmic output compatibility against external systems, calling into the standard library implementation via `extern "C"`.
 
 ---
 

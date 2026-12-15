@@ -71,8 +71,8 @@ phases:
     concurrency: 1
     bindings: |
       cursor row = range(0, 20)
-      load_key := format_u64(row, 10)
-      load_val := format_u64(hash(row), 10)
+      load_key := format_u64(row.ordinal, 10)
+      load_val := format_u64(hash(row.ordinal), 10)
     ops:
       insert_batch:
         batch: 5

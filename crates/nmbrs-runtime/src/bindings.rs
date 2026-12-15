@@ -156,7 +156,7 @@ pub fn probe_compile_level(func_name: &str) -> polydat::ast::CompileLevel {
     // The compile level is a property of the interpreter's node graph,
     // so the probe reads it off the interpreter's program.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        polydat::dsl::compile::compile_polydat_interpreter(&source)
+        polydat::dsl::compile_interpreter(&source, &polydat::dsl::CompileOptions::default())
     }));
 
     match result {
@@ -284,15 +284,13 @@ fn scope_source_and_options(
     let body = scope.emit();
     let required = scope.required_outputs();
     let source = prepend_effective_pragmas(pragmas, &body);
-    let options = polydat::dsl::compile::CompileOptions {
-        source_dir: source_dir.map(std::path::Path::to_path_buf),
-        lib_paths: polydat_lib_paths,
-        required_outputs: required,
-        strict,
-        context: context.to_string(),
-        cursor_limit,
-        ..Default::default()
-    };
+    let mut options = polydat::dsl::CompileOptions::default()
+        .lib_paths(polydat_lib_paths)
+        .keep_outputs(required)
+        .strict(strict)
+        .context(context);
+    options.source_dir = source_dir.map(std::path::Path::to_path_buf);
+    options.cursor_limit = cursor_limit;
     (source, options)
 }
 
@@ -309,23 +307,18 @@ fn scope_source_and_options(
 /// scope of its own; every kernel bound beneath it joins that scope.
 pub fn compile_scope_kernel(
     source: &str,
-    options: &polydat::dsl::compile::CompileOptions,
+    options: &polydat::dsl::CompileOptions,
 ) -> Result<ScopeKernel, String> {
-    let options = polydat::dsl::compile::CompileOptions {
-        resources: Some(
-            options
-                .resources
-                .clone()
-                .unwrap_or_else(crate::resource_pool::pool_resources),
-        ),
-        ..options.clone()
-    };
+    let resources = options
+        .resources
+        .clone()
+        .unwrap_or_else(crate::resource_pool::pool_resources);
+    let options = options.clone().resources(resources);
     let options = &options;
     let interpreter =
-        polydat::dsl::compile::compile_polydat_interpreter_with_options(source, options, None)
-            .map_err(|e| e.to_string())?;
-    let image =
-        crate::fiber_engine::source_image(interpreter.program(), source, options, &options.context);
+        polydat::dsl::compile_interpreter(source, options).map_err(|e| e.to_string())?;
+    let label = options.context.clone().unwrap_or_default();
+    let image = crate::fiber_engine::source_image(interpreter.program(), source, options, &label);
     Ok(ScopeKernel::root(interpreter, image))
 }
 
@@ -334,9 +327,9 @@ pub fn compile_scope_kernel(
 /// under a scope itself.
 pub fn compile_scope_program(
     source: &str,
-    options: &polydat::dsl::compile::CompileOptions,
+    options: &polydat::dsl::CompileOptions,
 ) -> Result<std::sync::Arc<polydat::kernel::PolydatProgram>, String> {
-    polydat::dsl::compile::compile_polydat_interpreter_with_options(source, options, None)
+    polydat::dsl::compile_interpreter(source, options)
         .map(|k| k.program().clone())
         .map_err(|e| e.to_string())
 }
@@ -498,15 +491,13 @@ pub fn build_workload_root_kernel(
     if !source.lines().any(|l| l.trim_start().starts_with("input ")) {
         source = format!("input cycle: u64\n{source}");
     }
-    let opts = polydat::kernel::subcontext::CompileOptions {
-        workload_dir: source_dir.map(|p| p.to_path_buf()),
-        polydat_lib_paths,
-        strict,
-        required_outputs: scope_required,
-        context_label: Some(context.to_string()),
-        cursor_limit,
-        ..Default::default()
-    };
+    let mut opts = polydat::dsl::CompileOptions::default()
+        .lib_paths(polydat_lib_paths)
+        .strict(strict)
+        .keep_outputs(scope_required)
+        .context(context);
+    opts.source_dir = source_dir.map(|p| p.to_path_buf());
+    opts.cursor_limit = cursor_limit;
     // Mark workload-param names as inherited so their input slots
     // don't show up in `compute_own_coordinates` (which filters for
     // `IterationExtern`-kind inputs that aren't marked inherited).
@@ -573,12 +564,10 @@ pub fn compile_bindings_with_opts(
                 }
             }
         }
-        let options = polydat::dsl::compile::CompileOptions {
-            source_dir: source_dir.map(std::path::Path::to_path_buf),
-            required_outputs: required,
-            strict,
-            ..Default::default()
-        };
+        let mut options = polydat::dsl::CompileOptions::default()
+            .keep_outputs(required)
+            .strict(strict);
+        options.source_dir = source_dir.map(std::path::Path::to_path_buf);
         return compile_scope_kernel(&source, &options);
     }
 
@@ -669,12 +658,10 @@ pub fn compile_bindings_with_opts(
     }
 
     let polydat_source = polydat_lines.join("\n");
-    let options = polydat::dsl::compile::CompileOptions {
-        source_dir: source_dir.map(std::path::Path::to_path_buf),
-        required_outputs: required,
-        strict,
-        ..Default::default()
-    };
+    let mut options = polydat::dsl::CompileOptions::default()
+        .keep_outputs(required)
+        .strict(strict);
+    options.source_dir = source_dir.map(std::path::Path::to_path_buf);
     compile_scope_kernel(&polydat_source, &options)
 }
 
@@ -910,7 +897,7 @@ mod tests {
             op
         }];
         let mut kernel = compile_bindings(&ops).unwrap();
-        kernel.set_inputs(&[42]);
+        kernel.put_coordinates(&[42]);
         assert_eq!(kernel.pull("myval").as_u64(), 42);
     }
 
@@ -923,7 +910,7 @@ mod tests {
             op
         }];
         let mut kernel = compile_bindings(&ops).unwrap();
-        kernel.set_inputs(&[42]);
+        kernel.put_coordinates(&[42]);
         let val = kernel.pull("id").as_u64();
         assert!(val < 1_000_000, "got {val}");
     }
@@ -936,9 +923,9 @@ mod tests {
             op
         }];
         let mut kernel = compile_bindings(&ops).unwrap();
-        kernel.set_inputs(&[42]);
+        kernel.put_coordinates(&[42]);
         let v1 = kernel.pull("id").as_u64();
-        kernel.set_inputs(&[42]);
+        kernel.put_coordinates(&[42]);
         let v2 = kernel.pull("id").as_u64();
         assert_eq!(v1, v2);
     }
@@ -952,7 +939,7 @@ mod tests {
             op
         }];
         let mut kernel = compile_bindings(&ops).unwrap();
-        kernel.set_inputs(&[5]);
+        kernel.put_coordinates(&[5]);
         assert_eq!(kernel.pull("a").as_u64(), 5);
         assert!(kernel.pull("b").as_u64() < 100);
     }
@@ -975,7 +962,7 @@ mod tests {
             op
         }];
         let mut kernel = compile_bindings(&ops).unwrap();
-        kernel.set_inputs(&[5]);
+        kernel.put_coordinates(&[5]);
         // 5 + 100 = 105, 105 % 1000 = 105
         assert_eq!(kernel.pull("val").as_u64(), 105);
     }
@@ -984,7 +971,7 @@ mod tests {
     fn compile_provides_cycle_output() {
         let ops = vec![ParsedOp::simple("test", "cycle={cycle}")];
         let mut kernel = compile_bindings(&ops).unwrap();
-        kernel.set_inputs(&[99]);
+        kernel.put_coordinates(&[99]);
         assert_eq!(kernel.pull("cycle").as_u64(), 99);
     }
 

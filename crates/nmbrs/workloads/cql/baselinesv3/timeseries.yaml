@@ -142,18 +142,18 @@ phases:
     concurrency: "{concurrency}"
     errors: "count,retry"
     bindings: |
-      const srcs       := is_positive(sources)
-      const station_ct := is_positive(stations)
-      const tick_ms    := is_positive(timespeed)
-      cursor reading = range(0, is_positive(rampup_readings)) over cursor
-      source_ord   := u64_mod(reading, srcs)
+      const srcs       := assert_positive(sources)
+      const station_ct := assert_positive(stations)
+      const tick_ms    := assert_positive(timespeed)
+      cursor reading = range(0, assert_positive(rampup_readings)) over cursor
+      source_ord   := u64_mod(reading.ordinal, srcs)
       machine_id   := hashed_uuid(source_ord)
       station_id   := hashed_uuid(u64_mod(u64_div(source_ord, 100), station_ct))
       sensor_name  := weighted_strings(hash(source_ord), "temperature:4,humidity:3,pressure:3,voltage:2,vibration:2,flow_rate:1,rpm:1,luminosity:1")
-      sim_ms       := u64_mul(u64_div(reading, srcs), tick_ms)
-      sensor_value := icd_normal(unit_interval(hash(reading)), 100.0, 5.0)
+      sim_ms       := u64_mul(u64_div(reading.ordinal, srcs), tick_ms)
+      sensor_value := icd_normal(unit_interval(hash(reading.ordinal)), 100.0, 5.0)
       cell_ts      := u64_mul(sim_ms, 1000)
-      data         := hashed_lorem_extract(hash(reading), 800, 1200)
+      data         := hashed_lorem_extract(hash(reading.ordinal), 800, 1200)
     ops:
       insert_rampup:
         consistency: "{write_cl}"
@@ -173,19 +173,19 @@ phases:
   main:
     concurrency: "{concurrency}"
     bindings: |
-      const srcs       := is_positive(sources)
-      const station_ct := is_positive(stations)
-      const tick_ms    := is_positive(timespeed)
-      const window     := in_range(read_window, 1, 10000)
+      const srcs       := assert_positive(sources)
+      const station_ct := assert_positive(stations)
+      const tick_ms    := assert_positive(timespeed)
+      const window     := assert_in_range(read_window, 1, 10000)
       cursor op = until_elapsed(main_chunk, main_ms)
-      source_ord   := u64_mod(hash(op), srcs)
+      source_ord   := u64_mod(hash(op.ordinal), srcs)
       machine_id   := hashed_uuid(source_ord)
       station_id   := hashed_uuid(u64_mod(u64_div(source_ord, 100), station_ct))
       sensor_name  := weighted_strings(hash(source_ord), "temperature:4,humidity:3,pressure:3,voltage:2,vibration:2,flow_rate:1,rpm:1,luminosity:1")
-      sim_ms       := u64_mul(u64_div(op, srcs), tick_ms)
-      sensor_value := icd_normal(unit_interval(hash(op)), 100.0, 5.0)
+      sim_ms       := u64_mul(u64_div(op.ordinal, srcs), tick_ms)
+      sensor_value := icd_normal(unit_interval(hash(op.ordinal)), 100.0, 5.0)
       cell_ts      := u64_mul(sim_ms, 1000)
-      data         := hashed_lorem_extract(hash(op), 800, 1200)
+      data         := hashed_lorem_extract(hash(op.ordinal), 800, 1200)
     ops:
       select_read:
         ratio: 1

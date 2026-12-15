@@ -70,7 +70,7 @@ phases:
     rate: 200
     bindings: |
       cursor q = until_elapsed(50, 1000) over p
-      row := q
+      row := q.ordinal
     ops:
       visit:
         adapter: stdout

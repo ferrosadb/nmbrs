@@ -4,10 +4,9 @@
 //! The `bench polydat` subcommand: benchmark Polydat expressions across all
 //! compilation levels, provenance modes, and thread counts.
 
-use polydat::dsl::compile::compile_polydat_to_assembler;
-use polydat::kernel::PolydatProgram;
+use polydat::dsl::{CompileOptions, compile_to_assembler};
+use polydat::kernel::{Accessor, KernelProgram};
 use polydat::{Engine, Kernel, Provenance};
-use std::sync::Arc;
 
 /// How a compiled kernel evaluates per cycle.
 ///
@@ -17,7 +16,7 @@ use std::sync::Arc;
 enum EvalMode {
     /// No provenance — eval all nodes unconditionally.
     Raw,
-    /// Push-side only — per-node dirty tracking. `set_inputs` marks
+    /// Push-side only — per-node dirty tracking. `put_coordinates` marks
     /// dependents dirty, `eval` skips clean nodes. No cone guard.
     PushOnly,
     /// Pull-side only — cone guard checks output provenance vs changed
@@ -155,7 +154,7 @@ fn parse_bench_annotations(source: &str) -> BenchScenario {
 
     let (driver_source, driver_outputs) = if !driver_lines.is_empty() {
         let src = format!("input meta: u64\n{}", driver_lines.join("\n"));
-        let outputs = match polydat::dsl::compile::compile_polydat(&src) {
+        let outputs = match polydat::dsl::compile(&src, &CompileOptions::default()) {
             Ok(kernel) => kernel
                 .output_names()
                 .into_iter()
@@ -178,30 +177,31 @@ fn parse_bench_annotations(source: &str) -> BenchScenario {
     }
 }
 
-/// Per-thread driver state: the compiled driver kernel and the indices
-/// of its outputs, resolved once so a cycle pulls by index.
+/// Per-thread driver state: the compiled driver kernel with its outputs
+/// bound once, so a cycle reads them by position.
 struct DriverState {
-    kernel: Box<dyn Kernel>,
-    outputs: Vec<usize>,
+    outputs: Accessor<Box<dyn Kernel>>,
 }
 
 impl DriverState {
     fn new(scenario: &BenchScenario) -> Option<Self> {
         let source = scenario.driver_source.as_ref()?;
-        let kernel = polydat::dsl::compile::compile_polydat(source).ok()?;
-        let outputs = scenario
+        let kernel = polydat::dsl::compile(source, &CompileOptions::default()).ok()?;
+        let names: Vec<&str> = scenario
             .driver_outputs
             .iter()
-            .filter_map(|name| kernel.output_index(name))
+            .map(String::as_str)
+            .filter(|name| kernel.output_type(name).is_some())
             .collect();
-        Some(Self { kernel, outputs })
+        let outputs = Accessor::bind(kernel, &names).ok()?;
+        Some(Self { outputs })
     }
 
     fn eval(&mut self, meta_cycle: u64, n_inputs: usize) -> Vec<u64> {
-        self.kernel.set_inputs(&[meta_cycle]);
+        self.outputs.kernel().put_coordinates(&[meta_cycle]);
         let mut inputs = vec![0u64; n_inputs];
-        for (input, &output) in inputs.iter_mut().zip(&self.outputs) {
-            *input = self.kernel.pull_at(output).as_u64();
+        for (position, input) in inputs.iter_mut().enumerate().take(self.outputs.len()) {
+            *input = self.outputs.pull_at(position).as_u64();
         }
         inputs
     }
@@ -292,8 +292,8 @@ where
             break;
         }
 
-        let barrier = Arc::new(std::sync::Barrier::new(nthreads));
-        let elapsed = Arc::new(std::sync::Mutex::new(std::time::Duration::ZERO));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(nthreads));
+        let elapsed = std::sync::Arc::new(std::sync::Mutex::new(std::time::Duration::ZERO));
         let kernel_cells: Vec<_> = kernels.into_iter().map(std::sync::Mutex::new).collect();
 
         std::thread::scope(|s| {
@@ -474,6 +474,18 @@ fn parse_bench_args(args: &[String]) -> BenchArgs {
         i += 1;
     }
 
+    // `--engine` chooses whether the interpreter (P1) level runs beside
+    // the compiled levels; any other name would be silently ignored.
+    if let Some(engine) = ba.engine.as_deref()
+        && !BENCH_ENGINES.contains(&engine)
+    {
+        eprintln!(
+            "error: unknown engine '{engine}'; one of: {}",
+            BENCH_ENGINES.join(", ")
+        );
+        std::process::exit(1);
+    }
+
     // Glob expansion — only for `.polydat` path patterns. A bare
     // `*` or `?` is NOT enough: polydat expressions legitimately
     // contain `*` (`cycle * 3`), and files are recognized by their
@@ -550,7 +562,7 @@ fn explain_source(source: &str) {
         statements: ast.statements.len(),
     });
 
-    match compile_polydat_to_assembler(source) {
+    match compile_to_assembler(source, &CompileOptions::default()) {
         Err(e) => {
             eprintln!("error: compile failed: {e}");
         }
@@ -561,7 +573,7 @@ fn explain_source(source: &str) {
                 });
             }
 
-            match asm.compile_with_log(Some(&mut log)) {
+            match asm.compile_interpreter_logged(&mut log) {
                 Ok(kernel) => {
                     let program = kernel.program();
                     let events = log.events();
@@ -622,9 +634,9 @@ fn explain_source(source: &str) {
     // engine decided for the program (`Kernel::plan`: native
     // segments / closure steps / interpreted nodes), and where each
     // output runs on that engine (`Kernel::regions`).
-    if let Ok(asm) = compile_polydat_to_assembler(source) {
+    if let Ok(asm) = compile_to_assembler(source, &CompileOptions::default()) {
         use polydat::{Engine, Provenance};
-        match asm.compile_with(Engine::Native(Provenance::Auto)) {
+        match asm.compile(Engine::Native(Provenance::Auto)) {
             Ok(kernel) => {
                 println!("{bold}Engine Selection:{reset}");
                 println!("  → {green}{}{reset} — {}", kernel.engine(), kernel.plan());
@@ -634,8 +646,8 @@ fn explain_source(source: &str) {
             Err(refusal) => {
                 // Native refused the program; the closure tier runs
                 // the same selector over the same graph.
-                if let Ok(asm2) = compile_polydat_to_assembler(source)
-                    && let Ok(kernel) = asm2.compile_with(Engine::Closures(Provenance::Auto))
+                if let Ok(asm2) = compile_to_assembler(source, &CompileOptions::default())
+                    && let Ok(kernel) = asm2.compile(Engine::Closures(Provenance::Auto))
                 {
                     println!("{bold}Engine Selection (closures):{reset}");
                     println!("  {dim}native refused: {refusal}{reset}");
@@ -765,7 +777,7 @@ fn bench_single_expr(expr: &str, args: &BenchArgs) -> Option<ExprResult> {
     // interpreter residue, and P2 headroom (the standing evidence
     // feed for the P2-at-cone-boundaries decision).
     if args.cones {
-        let mut asm = match compile_polydat_to_assembler(&source) {
+        let mut asm = match compile_to_assembler(&source, &CompileOptions::default()) {
             Ok(a) => a,
             Err(e) => {
                 eprintln!("error: {e}");
@@ -773,7 +785,7 @@ fn bench_single_expr(expr: &str, args: &BenchArgs) -> Option<ExprResult> {
             }
         };
         asm.set_jit_mode(polydat::JitMode::Auto);
-        match asm.compile() {
+        match asm.compile_interpreter() {
             Ok(kernel) => {
                 println!("{bold}Lattice (jit=auto){reset}");
                 print!(
@@ -796,10 +808,10 @@ fn bench_single_expr(expr: &str, args: &BenchArgs) -> Option<ExprResult> {
 
     // Compact graph summary — structural (jit=off) shape; the
     // --cones lattice section reports the fused production view.
-    if let Ok(mut asm) = compile_polydat_to_assembler(&source)
+    if let Ok(mut asm) = compile_to_assembler(&source, &CompileOptions::default())
         && let Ok(kernel) = {
             asm.set_jit_mode(polydat::JitMode::Off);
-            asm.compile()
+            asm.compile_interpreter()
         }
     {
         let program = kernel.program();
@@ -829,13 +841,14 @@ fn bench_single_expr(expr: &str, args: &BenchArgs) -> Option<ExprResult> {
     let driver_ns_per_cycle = if scenario.driver_source.is_some() {
         let mut driver = DriverState::new(&scenario);
         if let Some(ref mut d) = driver {
-            let n_inputs = if let Ok(asm) = compile_polydat_to_assembler(&source) {
-                asm.compile()
-                    .map(|k| k.program().input_names().len())
-                    .unwrap_or(1)
-            } else {
-                1
-            };
+            let n_inputs =
+                if let Ok(asm) = compile_to_assembler(&source, &CompileOptions::default()) {
+                    asm.compile_interpreter()
+                        .map(|k| k.coord_count())
+                        .unwrap_or(1)
+                } else {
+                    1
+                };
             for c in 0..warmup {
                 d.eval(c, n_inputs);
             }
@@ -887,15 +900,13 @@ fn bench_single_expr(expr: &str, args: &BenchArgs) -> Option<ExprResult> {
 
         let mut p1_ns: Option<f64> = None;
 
-        let run_deplist = args.engine.as_deref().is_none()
-            || args.engine.as_deref() == Some("dependent_list")
+        let run_interpreter = args.engine.as_deref().is_none()
+            || args.engine.as_deref() == Some("interpreter")
             || args.engine.as_deref() == Some("all")
             || compare_provenance;
-        let run_provscan = args.engine.as_deref() == Some("provenance_scan")
-            || args.engine.as_deref() == Some("all");
 
-        // P1 engines — share the same harness, differ only in state constructor
-        match compile_polydat_to_assembler(&source) {
+        // P1: the interpreter, a kernel per thread from its program.
+        match compile_to_assembler(&source, &CompileOptions::default()) {
             Err(e) => {
                 eprintln!("  {bold}compile error:{reset} {e}");
                 return None;
@@ -903,7 +914,7 @@ fn bench_single_expr(expr: &str, args: &BenchArgs) -> Option<ExprResult> {
             Ok(mut asm) => {
                 if let Ok(kernel) = {
                     asm.set_jit_mode(polydat::JitMode::Off);
-                    asm.compile()
+                    asm.compile_interpreter()
                 } {
                     let program = kernel.program().clone();
                     let output_name = program
@@ -911,41 +922,29 @@ fn bench_single_expr(expr: &str, args: &BenchArgs) -> Option<ExprResult> {
                         .first()
                         .map(|s| s.to_string())
                         .unwrap_or_else(|| "out".to_string());
-                    let n_inputs = program.input_names().len();
+                    // `put_coordinates` takes the coordinates alone.
+                    let n_inputs = kernel.coord_count();
 
-                    // Shared closure builder for all P1 variants
-                    let bench_p1 =
-                        |create_state: fn(&Arc<PolydatProgram>) -> Box<dyn P1Engine + Send>| {
+                    if run_interpreter {
+                        let mut samples =
                             run_threaded_bench(nthreads, iters, cycles, warmup, || {
-                                let program = program.clone();
                                 let out = output_name.clone();
                                 let ni = n_inputs;
                                 let sc = scenario.clone();
-                                let mut state = create_state(&program);
+                                let mut kernel = program.clone().create_kernel();
                                 let mut driver = DriverState::new(&sc);
                                 Some(Box::new(move |c: u64| {
                                     let iv = build_inputs_from_driver(&mut driver, c, ni);
-                                    state.set_inputs(&iv);
-                                    let outs = select_outputs(&sc, &out, c);
-                                    for o in &outs {
-                                        state.pull_discard(&program, o);
+                                    kernel.put_coordinates(&iv);
+                                    for o in &select_outputs(&sc, &out, c) {
+                                        let _ = kernel.pull(o);
                                     }
                                 }))
-                            })
-                        };
-
-                    if run_deplist {
-                        let mut samples = bench_p1(|p| Box::new(p.create_state()));
+                            });
                         if !samples.is_empty() {
                             let stats =
                                 adjust_stats(&compute_stats(&mut samples), driver_ns_per_cycle);
-                            let label = if compare_provenance {
-                                "P1/prov"
-                            } else if run_provscan {
-                                "P1/dep_list"
-                            } else {
-                                "P1"
-                            };
+                            let label = if compare_provenance { "P1/prov" } else { "P1" };
                             let speedup = p1_ns.map(|base| base / stats.min).unwrap_or(1.0);
                             println!(
                                 "  {:<16} {:>8.1}ns {:>8.1}ns {:>8.1}ns {:>7.1}x {:>12.0}",
@@ -959,28 +958,6 @@ fn bench_single_expr(expr: &str, args: &BenchArgs) -> Option<ExprResult> {
                             if p1_ns.is_none() || stats.min < p1_ns.unwrap() {
                                 p1_ns = Some(stats.min);
                             }
-                        }
-                    }
-
-                    if run_provscan {
-                        let mut samples = bench_p1(|p| Box::new(p.create_provscan_state()));
-                        if !samples.is_empty() {
-                            let stats =
-                                adjust_stats(&compute_stats(&mut samples), driver_ns_per_cycle);
-                            if p1_ns.is_none() {
-                                p1_ns = Some(stats.min);
-                            }
-                            let speedup = p1_ns.map(|base| base / stats.min).unwrap_or(1.0);
-                            let label = if run_deplist { "P1/prov_scan" } else { "P1" };
-                            println!(
-                                "  {:<16} {:>8.1}ns {:>8.1}ns {:>8.1}ns {:>7.1}x {:>12.0}",
-                                label,
-                                stats.min,
-                                stats.median,
-                                stats.p99,
-                                speedup,
-                                1e9 / stats.min
-                            );
                         }
                     }
                 }
@@ -1066,7 +1043,7 @@ fn bench_single_expr(expr: &str, args: &BenchArgs) -> Option<ExprResult> {
             let level_name = level.base.as_str();
             let engine = level_engine(level_name, level.eval_mode);
             let available = engine.is_some_and(|engine| {
-                polydat::dsl::compile::compile_polydat_with(&source, engine).is_ok()
+                polydat::dsl::compile(&source, &CompileOptions::default().engine(engine)).is_ok()
             });
 
             if !available {
@@ -1144,33 +1121,6 @@ fn bench_single_expr(expr: &str, args: &BenchArgs) -> Option<ExprResult> {
     })
 }
 
-// ── P1 engine trait ────────────────────────────────────────────
-
-/// Trait unifying the three P1 engine types for benchmarking.
-/// The pull return value is discarded — we only care about timing.
-trait P1Engine {
-    fn set_inputs(&mut self, coords: &[u64]);
-    fn pull_discard(&mut self, program: &PolydatProgram, name: &str);
-}
-
-impl P1Engine for polydat::kernel::PolydatState {
-    fn set_inputs(&mut self, coords: &[u64]) {
-        self.set_inputs(coords);
-    }
-    fn pull_discard(&mut self, program: &PolydatProgram, name: &str) {
-        let _ = self.pull(program, name);
-    }
-}
-
-impl P1Engine for polydat::kernel::ProvScanState {
-    fn set_inputs(&mut self, coords: &[u64]) {
-        self.set_inputs(coords);
-    }
-    fn pull_discard(&mut self, program: &PolydatProgram, name: &str) {
-        let _ = self.pull(program, name);
-    }
-}
-
 // ── Compiled kernel builder ────────────────────────────────────
 
 /// The engine a compiled bench level runs on: `P2` is the closure
@@ -1203,17 +1153,26 @@ fn build_compiled_kernel(
     scenario: &BenchScenario,
     last_binding: &str,
 ) -> Option<Box<dyn FnMut(u64) + Send>> {
-    let mut k = polydat::dsl::compile::compile_polydat_with(source, engine).ok()?;
-    let default_out = k.output_index(last_binding)?;
-    // The coordinates lead `input_names`; every other input is an extern.
-    let n = k.input_names().len() - k.externs().len();
-    let ws = resolve_weighted_slots(scenario, |name| k.output_index(name));
+    let k = polydat::dsl::compile(source, &CompileOptions::default().engine(engine)).ok()?;
+    k.output_type(last_binding)?;
+    // `put_coordinates` takes the coordinates alone.
+    let n = k.coord_count();
+    // Bind the default output first, then each weighted output the
+    // kernel has; a slot is a position in the binding.
+    let mut names: Vec<&str> = vec![last_binding];
+    for (name, _) in &scenario.pull_weights {
+        if k.output_type(name).is_some() && !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    let ws = resolve_weighted_slots(scenario, |name| names.iter().position(|n| *n == name));
+    let mut outputs = Accessor::bind(k, &names).ok()?;
     let mut drv = DriverState::new(scenario);
     Some(Box::new(move |c: u64| {
         let iv = build_inputs_from_driver(&mut drv, c, n);
-        k.set_inputs(&iv);
-        let slot = pick_weighted_slot(&ws.0, ws.1, default_out, c);
-        let _ = k.pull_at(slot);
+        outputs.kernel().put_coordinates(&iv);
+        let slot = pick_weighted_slot(&ws.0, ws.1, 0, c);
+        let _ = outputs.pull_at(slot);
     }))
 }
 
@@ -1312,6 +1271,10 @@ pub fn bench_command(args: &[String]) {
 /// parser surface. raw_args=true to keep the existing
 /// per-topic flag handling. Per-topic specs are an open gap
 /// (see `describe::spec` doc).
+/// The names `--engine` takes: `interpreter` runs the interpreter (P1)
+/// level beside the compiled ones, as `all` does.
+const BENCH_ENGINES: &[&str] = &["interpreter", "all"];
+
 /// kv forms `parse_bench_args` plucks (bench.rs parser).
 const BENCH_KV: &[crate::cli_spec::KvParam] = &[
     crate::completion::CYCLES_KV_PARAM,
@@ -1360,7 +1323,7 @@ fn bench_flags() -> Vec<crate::cli_spec::Flag> {
             short: None,
             arity: Arity::Value,
             value: ValueProvider::None,
-            help: "Engine to bench (or `all`).",
+            help: "Engine to bench: `interpreter` or `all`.",
             repeatable: false,
         },
         Flag {

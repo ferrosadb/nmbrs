@@ -220,10 +220,10 @@ bindings: |
   cursor row = range(0, vector_count(base))
   cursor q   = range(0, query_count(query))
 
-  id           := format_u64(row, 10)
-  train_vector := vector_at_bytes(base, row)
-  query_vector := query_vector_at_bytes(query, q)
-  ground_truth := neighbor_indices_at(neighbors, q)
+  id           := format_u64(row.ordinal, 10)
+  train_vector := vector_at_bytes(base, row.ordinal)
+  query_vector := query_vector_at_bytes(query, q.ordinal)
+  ground_truth := neighbor_indices_at(neighbors, q.ordinal)
 ```
 
 `base`, `query`, `neighbors` are evaluated once per iteration
@@ -283,7 +283,7 @@ Worked example. The user writes:
 ```yaml
 cursor row     = range(0, vector_count("{dataset}:{profile}"))
 const prebuffer := dataset_prebuffer("{dataset}:{profile}")
-train_vector  := vector_at_bytes(row, "{dataset}:{profile}")
+train_vector  := vector_at_bytes(row.ordinal, "{dataset}:{profile}")
 ```
 
 After call-site sugar, the graph contains:
@@ -311,7 +311,7 @@ shape can bind once explicitly:
 ```yaml
 const base := dataset_open("{dataset}:{profile}", "base")
 cursor row = range(0, vector_count(base))
-train_vector := vector_at_bytes(base, row)
+train_vector := vector_at_bytes(base, row.ordinal)
 ```
 
 Both spellings produce equivalent per-cycle behavior — handle

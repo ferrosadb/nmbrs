@@ -162,8 +162,8 @@ phases:
     concurrency: "{concurrency}"
     bindings: |
       cursor op = until_elapsed(main_chunk, main_ms)
-      rw_key   := format_u64(u64_mod(hash(op), is_positive(keycount)), 10)
-      rw_value := format_u64(u64_mod(hash(hash(op)), is_positive(valuecount)), 10)
+      rw_key   := format_u64(u64_mod(hash(op.ordinal), assert_positive(keycount)), 10)
+      rw_value := format_u64(u64_mod(hash(hash(op.ordinal)), assert_positive(valuecount)), 10)
     ops:
       main_select:
         ratio: 5

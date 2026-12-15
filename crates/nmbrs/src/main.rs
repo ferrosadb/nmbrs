@@ -63,6 +63,11 @@ fn main() {
     nmbrs_runtime::session_signals::block_shutdown_signals();
     nmbrs_runtime::session_signals::spawn_signal_dispatcher();
 
+    // polydat's audit lines (a program's `log_warn`, a build's
+    // warnings) reach every command, not only a run: the sink is
+    // installed once, before any command compiles a program.
+    nmbrs_runtime::polydat_audit::install();
+
     // Build the canonical CLI spec once. `cli_spec::root` pulls
     // every subcommand's `spec()` so this single value drives
     // both completion and dispatch — there is no second list

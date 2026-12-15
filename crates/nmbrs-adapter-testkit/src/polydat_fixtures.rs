@@ -291,7 +291,13 @@ fn write_index(path: &str, index: usize) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{clear_sequence_cache_for, parse_csv_values};
-    use polydat::dsl::compile::compile_polydat_interpreter;
+
+    /// The interpreter kernel of `source` under default compile options.
+    fn interpreter_kernel(
+        source: &str,
+    ) -> Result<polydat::kernel::PolydatKernel, polydat::KernelError> {
+        polydat::dsl::compile_interpreter(source, &polydat::dsl::CompileOptions::default())
+    }
 
     fn tmpfile(tag: &str) -> String {
         let p = std::env::temp_dir().join(format!(
@@ -310,8 +316,7 @@ mod tests {
     /// macro-authored fixtures do their work at node CONSTRUCTION (which
     /// happens during compile), so each compile models one "session".
     fn pull_u64(src: &str) -> u64 {
-        let mut k =
-            compile_polydat_interpreter(src).unwrap_or_else(|e| panic!("compile {src}: {e:?}"));
+        let mut k = interpreter_kernel(src).unwrap_or_else(|e| panic!("compile {src}: {e:?}"));
         k.pull_ref("out").as_u64()
     }
 
@@ -326,9 +331,8 @@ mod tests {
         // value == threshold → the node panics with the errorname-tagged
         // payload when evaluated (on pull here; per-cycle in a live workload).
         let r = std::panic::catch_unwind(|| {
-            let mut k =
-                compile_polydat_interpreter("out := testkit_throw_at(10, 10, \"staircase\")")
-                    .expect("compile");
+            let mut k = interpreter_kernel("out := testkit_throw_at(10, 10, \"staircase\")")
+                .expect("compile");
             k.pull_ref("out").as_u64()
         });
         assert!(r.is_err(), "testkit_throw_at at threshold must panic");
@@ -377,8 +381,8 @@ mod tests {
         assert_eq!(pull_u64(&src), 20);
         clear_sequence_cache_for(&path);
         // Exhausted → construction (compile) hard-errors.
-        let err = compile_polydat_interpreter(&src)
-            .expect_err("noncycling should hard-error after exhaustion");
+        let err =
+            interpreter_kernel(&src).expect_err("noncycling should hard-error after exhaustion");
         assert!(format!("{err:?}").contains("past the end"), "got: {err:?}");
         let _ = std::fs::remove_file(&path);
     }

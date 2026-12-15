@@ -34,8 +34,8 @@ use crate::fixture::PullPlan;
 /// What a fiber's kernel for one op is bound from.
 #[derive(Clone)]
 pub(crate) struct FiberSource {
-    /// The interpreter program every index of the op is an index of. A
-    /// native image of it shares its indices (`fiber_engine::agrees`).
+    /// The interpreter program whose names the op's kernels list. A
+    /// native image of it answers the same names (`fiber_engine::agrees`).
     pub(crate) program: Arc<PolydatProgram>,
     /// The image a per-fiber kernel is bound from when there is no
     /// module: the scope's own engine program, or the interpreter

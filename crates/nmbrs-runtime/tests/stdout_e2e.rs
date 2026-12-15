@@ -44,7 +44,7 @@ ops:
         vec![WireRef::input("cycle")],
     );
     asm.add_output("user_id", WireRef::node("user_id"));
-    let kernel = asm.compile().unwrap();
+    let kernel = asm.compile_interpreter().unwrap();
 
     let builder = Arc::new(OpBuilder::new(kernel));
 
@@ -109,7 +109,7 @@ ops:
     asm.add_node("bucket", Box::new(Mod::new(64)), vec![WireRef::node("h2")]);
     asm.add_output("user_id", WireRef::node("user_id"));
     asm.add_output("bucket", WireRef::node("bucket"));
-    let kernel = asm.compile().unwrap();
+    let kernel = asm.compile_interpreter().unwrap();
     let builder = Arc::new(OpBuilder::new(kernel));
 
     let config = ActivityConfig {
@@ -165,7 +165,7 @@ ops:
         vec![WireRef::input("cycle")],
     );
     asm.add_output("id", WireRef::node("id"));
-    let kernel = asm.compile().unwrap();
+    let kernel = asm.compile_interpreter().unwrap();
     let builder = Arc::new(OpBuilder::new(kernel));
 
     let config = ActivityConfig {
@@ -220,7 +220,7 @@ ops:
         vec![WireRef::node("h")],
     );
     asm.add_output("user_id", WireRef::node("user_id"));
-    let kernel = asm.compile().unwrap();
+    let kernel = asm.compile_interpreter().unwrap();
     let builder = Arc::new(OpBuilder::new(kernel));
 
     let config = ActivityConfig {

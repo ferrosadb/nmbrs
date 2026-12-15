@@ -261,7 +261,8 @@ When a phase declares `cursor` bindings in its Polydat graph, the
 sequencing model shifts from counter-driven to cursor-driven:
 
 - **Phase extent** is determined by cursor exhaustion, not `cycles:`
-- **Cycle counter** is replaced by cursor ordinals
+- **Cycle counter** is replaced by cursor ordinals (the driving
+  cursor's; amendment 2026-12-15, C4)
 - **LUT dispatch** is preserved when `ratio:` is present on ops
 - **Stanza scheduling** becomes one of several strategies:
   - **LUT/Bucket**: classic weighted ratios (when `ratio:` present)
@@ -284,6 +285,88 @@ advanced on each iteration. This means:
   an op only uses `base`-derived fields will only advance the
   `base` cursor per cycle.
 - Phase completion occurs when any targeted cursor is exhausted.
+
+### Amendment 2026-12-15: how a cursor's ordinal reaches the program
+
+**Status:** design, polydat 0.15+. Supersedes the implicit behavior
+described below under "What it replaces".
+
+**C1 — A cursor is read through its projections.** `cursor q = …`
+declares the wires `q.ordinal` (`q__ordinal`), `q.partitions`, and,
+for a cursor declared `over` a partition, `q.cursor` and its
+members. The bare name `q` is not a value: polydat refuses it as an
+unknown wire (SRD 10, amendment 2026-12-15). Every workload and
+document reads `q.ordinal`.
+
+**C2 — The ordinal comes from the cursor's source.** The source the
+executor builds for a cursor (its `DataSourceFactory`: a range, or
+an extending `until_*` kind, narrowed by the partition the cursor is
+declared `over`, SRD 71) is the only authority for the cursor's
+position. Each item the source yields carries the ordinal; the
+runtime writes that ordinal into the cursor's own `q__ordinal`
+input, on every kernel of the fiber that declares the cursor (the
+phase's main kernel and each per-op kernel), before the item's
+cycle is dispatched. A `range(start, end)` cursor's source walks
+`[start, end)`, and an `over` partition narrows that range, offset
+by `start`: the range is the cursor schema's `[start, end)` when
+polydat's build knew both bounds, and the bounds pulled at phase setup
+otherwise. Nothing else writes an ordinal input: the cycle
+counter is never copied into one, and a cursor whose source did not
+yield the item is not written.
+
+**C3 — One source per targeted cursor.** A cursor is *targeted* when
+its ordinal feeds a field any op template of the phase reads
+(provenance, as above). The executor builds one source per targeted
+cursor, each from its own schema — extent, `over` narrowing, policy
+kind. Every dispatch advances every targeted cursor by one item; the
+phase is complete when the first targeted cursor is exhausted. A
+cursor declared but not targeted is not advanced and its ordinal is
+not written: by definition no field an op reads depends on it.
+*Fields an op reads* are the outputs of the program the op's kernel
+is bound from (an op-template program keeps exactly the outputs its
+op reads; an op bound against the phase program reads the phase's).
+
+**C4 — The dispatch cycle is the driving cursor's ordinal.** The
+*driving* cursor is the first targeted cursor in declaration order,
+or, in a phase that declares cursors none of whose ordinals an op
+reads, the first declared cursor: its extent still bounds the phase.
+Its source's reservation (a stanza-stride run of ordinals, shared
+across fibers) is the phase's cycle sequence: stanza and LUT
+template mapping, `cycles_total`, checkpoint progress, and the
+`cycle` coordinate the kernels are positioned at all use the
+driving cursor's ordinal, as they do today for the one cursor a
+phase is built with. Under partition narrowing that ordinal is
+absolute (`cursor=100..200` dispatches cycles 100–199). The other
+targeted cursors advance alongside it, one item per dispatch, and
+reach the program only through their own ordinal inputs (C2).
+
+**C5 — Batched rows inject their own items.** A batched op (SRD
+below, "Batching") takes several rows from the reserved run; each
+row's values are resolved with that row's item injected (C2), not
+with the batch's first cycle. Advancing the wires per row
+(`WireSource::advance`) positions the coordinate *and* writes the
+driving cursor's ordinal for the row; another targeted cursor's
+ordinal for the row comes from its own source item (C3), reserved
+for the op's whole run before it executes. A run another targeted
+cursor cannot fill is truncated to the rows it can: that cursor is
+exhausted, so the phase completes after it.
+
+**What it replaces.** Through polydat 0.14 the runtime built a
+source for the phase's first cursor only and put each item's
+ordinal as the program's first coordinate. No ordinal input was
+written: `q.ordinal` read `0`. Workloads read the cursor by its bare
+name, which polydat 0.14 compiled to a separately *inferred*
+coordinate input — the cycle — so they saw the driving cursor's
+ordinal by accident, and a second cursor never had a source at all.
+
+**Implementation.** C1–C5 land together: the executor builds one
+source per targeted cursor (`cursor_sources`), the first driving the
+phase's reservation; each fiber holds a reader of every other
+targeted cursor's source, reserves the op's run from each before it
+executes, and the fiber writes every cursor's ordinal by name into
+each of its kernels that declares the cursor's ordinal input, per
+dispatch and per batched row. A phase-poll rewind (SRD 75) rewinds
+every targeted cursor's source.
 
 ### Batching
 

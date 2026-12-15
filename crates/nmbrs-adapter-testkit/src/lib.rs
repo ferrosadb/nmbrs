@@ -667,7 +667,7 @@ mod tests {
     /// in tests that don't need a richer Polydat context (SRD-68 Push 2).
     fn test_kernel() -> std::sync::Arc<dyn polydat::Kernel> {
         std::sync::Arc::new(
-            polydat::dsl::compile::compile_polydat_interpreter("input cycle: u64\n").unwrap(),
+            polydat::dsl::compile_interpreter("input cycle: u64\n", &Default::default()).unwrap(),
         )
     }
 

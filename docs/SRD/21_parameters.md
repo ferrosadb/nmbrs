@@ -155,24 +155,27 @@ The Polydat layer exposes three helpers for that:
   when explicitly set. Both arguments are ordinary Polydat wires,
   so `default` can itself be another `this_or`, a literal, a
   capture from a prior op, or another param lookup.
-- **`required(name)`** — asserts that `name` resolves to a
+- **`assert_defined(name)`** — asserts that `name` resolves to a
   defined, non-empty value at compile time; fails with a
   clear error if not. Use to catch missing-parameter bugs
   before any cycle runs. Equivalent to a compile-time
   precondition on the workload.
-- **Value predicates** — a family of assertion nodes that
-  constrain a resolved value: `is_positive`, `in_range(lo,
-  hi)`, `matches(regex)`, `is_one_of(a, b, c)`, etc. Each
-  returns the value unchanged on pass and raises a compile
-  (or init) error on fail. Predicates stack — the same value
-  can carry several — and are evaluated at the earliest time
-  the input is known.
+- **Value assertions** — a family of assertion nodes that
+  constrain a resolved value: `assert_positive`,
+  `assert_in_range(lo, hi)`, `assert_matches(regex)`,
+  `assert_one_of(a, b, c)`, etc. Each returns the value
+  unchanged on pass and raises a compile (or init) error on
+  fail. Assertions stack — the same value can carry several —
+  and are evaluated at the earliest time the input is known.
+  (polydat 0.15 named them `assert_*`, so none reads as a
+  predicate: `is_positive`, `in_range`, `matches`, `is_one_of`
+  and `required` were their names through 0.14.)
 
 ```yaml
 params:
   concurrency: "{this_or({param:concurrency}, 100)}"
-  rate: "{required(rate)}"
-  timeout_ms: "{in_range({param:timeout_ms}, 10, 60_000)}"
+  rate: "{assert_defined(rate)}"
+  timeout_ms: "{assert_in_range({param:timeout_ms}, 10, 60_000)}"
 ```
 
 These helpers live in the Polydat stdlib (SRD 12); workload param

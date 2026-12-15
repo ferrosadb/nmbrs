@@ -27,8 +27,14 @@ use nmbrs_runtime::bound_op::OpBinding;
 use nmbrs_runtime::fixture::{PullPlan, ResolvedPulls, ScopeFixture};
 use nmbrs_runtime::validation::ValidatingDispenser;
 use nmbrs_runtime::wires::CycleWires;
+use polydat::Kernel as _;
 use polydat::ast::Value;
-use polydat::dsl::compile::compile_polydat_interpreter;
+/// The interpreter kernel of `source` under default compile options.
+fn interpreter_kernel(
+    source: &str,
+) -> Result<polydat::kernel::PolydatKernel, polydat::KernelError> {
+    polydat::dsl::compile_interpreter(source, &polydat::dsl::CompileOptions::default())
+}
 use polydat::kernel::PolydatProgram;
 
 /// Result body shaped like `CqlResultBody.to_json()` — a JSON array of
@@ -103,9 +109,8 @@ impl OpDispenser for FixedBodyDispenser {
 /// slot; tests inject the ground-truth value via `set_input` per
 /// cycle.
 fn make_gt_program() -> Arc<PolydatProgram> {
-    let kernel = compile_polydat_interpreter(WITH_GT)
-        .expect("compile_polydat_interpreter extern declaration");
-    kernel.into_program()
+    let kernel = interpreter_kernel(WITH_GT).expect("interpreter_kernel extern declaration");
+    kernel.program().clone()
 }
 
 /// A phase with one extern, `ground_truth`.
@@ -117,7 +122,7 @@ const WITH_GT: &str = "input cycle: u64\n\
 /// from and resolves its names against.
 fn bind_op_under(source: &str) -> OpBinding {
     nmbrs_runtime::synthesis::OpBuilder::new(
-        compile_polydat_interpreter(source).expect("the phase compiles"),
+        interpreter_kernel(source).expect("the phase compiles"),
     )
     .bind_op("op")
 }
@@ -184,11 +189,8 @@ fn pulls_with_gt_string(
     gt_csv: &str,
 ) -> ResolvedPulls {
     let mut kernel = polydat::KernelProgram::create_kernel(program.clone());
-    let idx = program
-        .find_input("ground_truth")
-        .expect("ground_truth input");
     kernel
-        .set_input_at(idx, Value::Str(gt_csv.into()))
+        .set_input("ground_truth", Value::Str(gt_csv.into()))
         .expect("ground_truth takes a string");
     plan.resolve(kernel.as_mut())
 }
@@ -199,17 +201,14 @@ fn pulls_with_gt_string(
 /// resolves to the test fixture value. Returns the kernel by value;
 /// the caller wraps `CycleWires` around it for the cycle's duration.
 fn kernel_with_gt_string(gt_csv: &str) -> polydat::kernel::PolydatKernel {
-    let mut k = compile_polydat_interpreter(
+    let mut k = interpreter_kernel(
         "input cycle: u64\n\
          extern ground_truth: str =\"\"\n",
     )
-    .expect("compile_polydat_interpreter extern declaration");
-    k.set_inputs(&[0]);
-    let idx = k
-        .program()
-        .find_input("ground_truth")
-        .expect("ground_truth input");
-    k.state().set_input(idx, Value::Str(gt_csv.into()));
+    .expect("interpreter_kernel extern declaration");
+    k.put_coordinates(&[0]);
+    k.set_input("ground_truth", Value::Str(gt_csv.into()))
+        .expect("ground_truth takes a string");
     k
 }
 

@@ -218,7 +218,7 @@ mod tests {
 
     /// The derivation counts a program's extern as consumed only
     /// when it feeds an output the program OWNS. A bare
-    /// `compile_polydat_interpreter` re-exports every declared extern as an
+    /// `compile_interpreter` re-exports every declared extern as an
     /// output WITHOUT the `inherited` passthrough marking (that
     /// marking is applied by the runtime's scope synthesis), so
     /// this fixture legitimately reads as consumption. The

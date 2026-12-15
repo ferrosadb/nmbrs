@@ -177,7 +177,7 @@ fn test_kernel() -> polydat::kernel::PolydatKernel {
         vec![WireRef::input("cycle")],
     );
     asm.add_output("id", WireRef::node("id"));
-    asm.compile().unwrap()
+    asm.compile_interpreter().unwrap()
 }
 
 // =========================================================================

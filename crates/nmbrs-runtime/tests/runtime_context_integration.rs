@@ -38,7 +38,12 @@ use nmbrs_runtime::polydat_nodes::runtime_context::{
     empty_controls, set_session_root, set_task_cycle, snapshot_controls, with_fiber_context,
 };
 use polydat::ast::{PolydatNode, Value};
-use polydat::library::param_helpers::{InRange, IsPositive, Required, ThisOr};
+use polydat::library::param_helpers::{AssertDefined, AssertInRange, AssertPositive, ThisOr};
+
+/// `source` compiled on the default engine.
+fn compile(source: &str) -> Result<Box<dyn polydat::Kernel>, polydat::KernelError> {
+    polydat::dsl::compile(source, &polydat::dsl::CompileOptions::default())
+}
 
 /// Lock serializing every test that touches the process-global
 /// `SESSION_ROOT`. Parallel test execution otherwise interleaves
@@ -77,8 +82,7 @@ async fn fiber_reads_phase_and_cycle_from_task_context() {
         // first-pull reads the current thread-local.
         for cycle in [0u64, 1, 17, 999] {
             set_task_cycle(cycle);
-            let mut k = polydat::dsl::compile_polydat("p := phase()\nc := cycle()")
-                .expect("compile phase/cycle");
+            let mut k = compile("p := phase()\nc := cycle()").expect("compile phase/cycle");
             assert_eq!(k.pull("p").as_str(), "rampup");
             assert_eq!(k.pull("c").as_u64(), cycle);
         }
@@ -90,19 +94,19 @@ async fn fiber_reads_phase_and_cycle_from_task_context() {
 async fn param_helpers_pass_happy_values() {
     let _g = TEST_LOCK.lock().unwrap();
     // required: non-None value passes through.
-    let n = Required::new("cycles".to_string());
+    let n = AssertDefined::new("cycles".to_string());
     let mut out = [Value::None];
     n.eval(&[Value::U64(10_000)], &mut out);
     assert_eq!(out[0].as_u64(), 10_000);
 
     // is_positive: 1 passes.
-    let n = IsPositive::new("rate".to_string());
+    let n = AssertPositive::new("rate".to_string());
     let mut out = [Value::None];
     n.eval(&[Value::U64(1)], &mut out);
     assert_eq!(out[0].as_u64(), 1);
 
     // in_range: within bounds passes.
-    let n = InRange::new(1, 100);
+    let n = AssertInRange::new(1, 100);
     let mut out = [Value::None];
     n.eval(&[Value::U64(50)], &mut out);
     assert_eq!(out[0].as_u64(), 50);
@@ -129,7 +133,7 @@ async fn fiber_reads_control_through_context() {
         // The control readers (`control` / `control_u64` / `control_str`)
         // are macro-authored — compile + pull them through the live session
         // root. All three project the same walk-up.
-        let mut k = polydat::dsl::compile_polydat(
+        let mut k = compile(
             "c := control(\"concurrency\")\n\
              u := control_u64(\"concurrency\")\n\
              s := control_str(\"concurrency\")",
@@ -164,8 +168,7 @@ async fn fiber_writes_control_via_control_set_and_reads_back() {
         // Write is async — give the spawned task a few cycles
         // to validate → fanout → commit. The macro `control` reader is
         // volatile, so re-pulling the same kernel re-reads the live value.
-        let mut k =
-            polydat::dsl::compile_polydat("r := control(\"concurrency\")").expect("compile");
+        let mut k = compile("r := control(\"concurrency\")").expect("compile");
         let mut observed = 0.0;
         for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -242,8 +245,7 @@ async fn branch_scoped_control_resolves_from_descendant_fiber() {
 
     let phase: Arc<str> = Arc::from("any_phase");
     with_fiber_context(phase, snapshot_controls(&root), async {
-        let mut k =
-            polydat::dsl::compile_polydat("r := control(\"hdr_sigdigs\")").expect("compile");
+        let mut k = compile("r := control(\"hdr_sigdigs\")").expect("compile");
         assert_eq!(k.pull("r").as_f64(), 4.0);
     })
     .await;

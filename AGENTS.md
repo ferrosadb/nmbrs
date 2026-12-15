@@ -78,7 +78,7 @@ phases:
     ops:
       select:
         bindings: |
-          predicate := predicate_at(forms, q)
+          predicate := predicate_at(forms, q.ordinal)
         prepared: |
           SELECT key FROM {keyspace}.{table} WHERE {predicate} ...
         evaluations: ...
