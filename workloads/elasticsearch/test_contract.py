@@ -77,8 +77,25 @@ class Contract(unittest.TestCase):
         }
         self.assertEqual(dict(api.compare([record], [row])), {"get": "body"})
         record["status"] = "error"
-        self.assertEqual(dict(api.compare([record], [row])), {"get": "status"})
+        record["error_name"] = "HttpStatus404"
+        self.assertEqual(dict(api.compare([record], [row])), {"get": "HTTP 404"})
 
     def test_bad_spec(self):
         with self.assertRaises(ValueError):
             api.requests(api.REFERENCE)
+
+    def test_transport_errors_are_never_known_route_gaps(self):
+        for kind in ("Timeout", "HttpStatus503", "HttpStatus500", "Adapter"):
+            record = {"op": "index", "cycle": 0, "status": "error", "error_name": kind}
+            with self.assertRaises(ValueError):
+                dict(api.compare([record], [{"id": "index", "status": 201}]))
+
+    def test_batch_counts_and_literal_values_are_checked(self):
+        self.assertNotEqual(
+            api.project("reindex", {"created": 3}),
+            api.project("reindex", {"created": 0}),
+        )
+        self.assertNotEqual(
+            api.project("sql-query", {"rows": [[1]]}),
+            api.project("sql-query", {"rows": [[9]]}),
+        )

@@ -9,7 +9,7 @@
 {"id":"async-search-get","method":"GET","path":"/_async_search/{id}","uri":"/_async_search/1","status":400,"expect":{"error":"illegal_argument_exception"}}
 {"id":"async-search-delete","method":"DELETE","path":"/_async_search/{id}","uri":"/_async_search/1","status":400,"expect":{"error":"illegal_argument_exception"}}
 {"id":"async-search-status","method":"GET","path":"/_async_search/status/{id}","uri":"/_async_search/status/1","status":400,"expect":{"error":"illegal_argument_exception"}}
-{"id":"async-search-submit","method":"POST","path":"/{index}/_async_search","uri":"/nmbrs-books/_async_search","body":"{\"query\":{\"match_all\":{}}}","status":200,"expect":{"keys":["completion_time_in_millis","expiration_time_in_millis","is_partial","is_running","response","start_time_in_millis"]}}
+{"id":"async-search-submit","method":"POST","path":"/{index}/_async_search","uri":"/nmbrs-books/_async_search","body":"{\"query\":{\"match_all\":{}}}","status":200,"expect":{"keys":["completion_time_in_millis","expiration_time_in_millis","is_partial","is_running","response","start_time_in_millis"],"response":{"keys":["_shards","hits","timed_out","took"],"total":{"value":3,"relation":"eq"},"docs":{"1":{"title":"Dune"},"2":{"title":"Dune"},"3":{"title":"Children of Dune"}}}}}
 {"id":"autoscaling-get-autoscaling-policy","method":"GET","path":"/_autoscaling/policy/{name}","uri":"/_autoscaling/policy/nmbrs-alias","status":403,"expect":{"error":"security_exception"}}
 {"id":"autoscaling-put-autoscaling-policy","method":"PUT","path":"/_autoscaling/policy/{name}","uri":"/_autoscaling/policy/nmbrs-alias","status":400,"expect":{"error":"parse_exception"}}
 {"id":"autoscaling-delete-autoscaling-policy","method":"DELETE","path":"/_autoscaling/policy/{name}","uri":"/_autoscaling/policy/nmbrs-alias","status":404,"expect":{"error":"resource_not_found_exception"}}
@@ -107,7 +107,7 @@
 {"id":"dangling-indices-list-dangling-indices","method":"GET","path":"/_dangling","uri":"/_dangling","status":200,"expect":{"keys":["_nodes","cluster_name","dangling_indices"]}}
 {"id":"get","method":"GET","path":"/{index}/_doc/{id}","uri":"/nmbrs-books/_doc/1","status":200,"expect":{"keys":["_id","_index","_primary_term","_seq_no","_source","_version","found"],"found":true,"_id":"1","_source":{"title":"Dune"}}}
 {"id":"exists","method":"HEAD","path":"/{index}/_doc/{id}","uri":"/nmbrs-books/_doc/1","status":200,"expect":{"empty":true}}
-{"id":"delete-by-query","method":"POST","path":"/{index}/_delete_by_query","uri":"/nmbrs-books/_delete_by_query","body":"{\"query\":{\"match_none\":{}}}","status":200,"expect":{"keys":["batches","deleted","failures","noops","requests_per_second","retries","throttled_millis","throttled_until_millis","timed_out","took","total","version_conflicts"]}}
+{"id":"delete-by-query","method":"POST","path":"/{index}/_delete_by_query","uri":"/nmbrs-books/_delete_by_query","body":"{\"query\":{\"match_none\":{}}}","status":200,"expect":{"keys":["batches","deleted","failures","noops","requests_per_second","retries","throttled_millis","throttled_until_millis","timed_out","took","total","version_conflicts"],"deleted":0,"total":0,"failures":[],"version_conflicts":0}}
 {"id":"delete-by-query-rethrottle","method":"POST","path":"/_delete_by_query/{task_id}/_rethrottle","uri":"/_delete_by_query/nmbrs:1/_rethrottle","status":400,"expect":{"error":"illegal_argument_exception"}}
 {"id":"get-script","method":"GET","path":"/_scripts/{id}","uri":"/_scripts/1","status":404,"expect":{"keys":["_id","found"],"found":false,"_id":"1"}}
 {"id":"delete-script","method":"DELETE","path":"/_scripts/{id}","uri":"/_scripts/1","status":404,"expect":{"error":"resource_not_found_exception"}}
@@ -124,7 +124,7 @@
 {"id":"esql-async-query-get","method":"GET","path":"/_query/async/{id}","uri":"/_query/async/1","status":400,"expect":{"error":"illegal_argument_exception"}}
 {"id":"esql-async-query-delete","method":"DELETE","path":"/_query/async/{id}","uri":"/_query/async/1","status":400,"expect":{"error":"illegal_argument_exception"}}
 {"id":"esql-async-query-stop","method":"POST","path":"/_query/async/{id}/stop","uri":"/_query/async/1/stop","status":400,"expect":{"error":"illegal_argument_exception"}}
-{"id":"esql-query","method":"POST","path":"/_query","uri":"/_query","body":"{\"query\":\"ROW n = 1\"}","status":200,"expect":{"keys":["columns","documents_found","is_partial","took","values","values_loaded"]}}
+{"id":"esql-query","method":"POST","path":"/_query","uri":"/_query","body":"{\"query\":\"ROW n = 1\"}","status":200,"expect":{"keys":["columns","documents_found","is_partial","took","values","values_loaded"],"columns":[{"name":"n","type":"integer"}],"values":[[1]]}}
 {"id":"get-source","method":"GET","path":"/{index}/_source/{id}","uri":"/nmbrs-books/_source/1","status":200,"expect":{"source":{"title":"Dune"}}}
 {"id":"exists-source","method":"HEAD","path":"/{index}/_source/{id}","uri":"/nmbrs-books/_source/1","status":200,"expect":{"empty":true}}
 {"id":"explain","method":"POST","path":"/{index}/_explain/{id}","uri":"/nmbrs-books/_explain/1","body":"{\"query\":{\"match_all\":{}}}","status":200,"expect":{"keys":["_id","_index","explanation","matched"],"_id":"1"}}
@@ -133,7 +133,7 @@
 {"id":"field-caps","method":"POST","path":"/{index}/_field_caps","uri":"/nmbrs-books/_field_caps","status":400,"expect":{"error":"action_request_validation_exception"}}
 {"id":"fleet-global-checkpoints","method":"GET","path":"/{index}/_fleet/global_checkpoints","uri":"/nmbrs-books/_fleet/global_checkpoints","status":200,"expect":{"keys":["global_checkpoints","timed_out"]}}
 {"id":"fleet-msearch","method":"POST","path":"/{index}/_fleet/_fleet_msearch","uri":"/nmbrs-books/_fleet/_fleet_msearch","status":400,"expect":{"error":"parse_exception"}}
-{"id":"fleet-search","method":"POST","path":"/{index}/_fleet/_fleet_search","uri":"/nmbrs-books/_fleet/_fleet_search","status":200,"expect":{"keys":["_shards","hits","timed_out","took"]}}
+{"id":"fleet-search","method":"POST","path":"/{index}/_fleet/_fleet_search","uri":"/nmbrs-books/_fleet/_fleet_search","status":200,"expect":{"keys":["_shards","hits","timed_out","took"],"total":{"value":3,"relation":"eq"},"docs":{"1":{"title":"Dune"},"2":{"title":"Dune"},"3":{"title":"Children of Dune"}}}}
 {"id":"get-script-context","method":"GET","path":"/_script_context","uri":"/_script_context","status":200,"expect":{"keys":["contexts"]}}
 {"id":"get-script-languages","method":"GET","path":"/_script_language","uri":"/_script_language","status":200,"expect":{"keys":["language_contexts","types_allowed"]}}
 {"id":"graph-explore","method":"POST","path":"/{index}/_graph/explore","uri":"/nmbrs-books/_graph/explore","status":400,"expect":{"error":"parse_exception"}}
@@ -362,7 +362,7 @@
 {"id":"query-rules-list-rulesets","method":"GET","path":"/_query_rules","uri":"/_query_rules","status":403,"expect":{"error":"security_exception"}}
 {"id":"query-rules-test","method":"POST","path":"/_query_rules/{ruleset_id}/_test","uri":"/_query_rules/nmbrs-missing/_test","status":403,"expect":{"error":"security_exception"}}
 {"id":"rank-eval","method":"POST","path":"/{index}/_rank_eval","uri":"/nmbrs-books/_rank_eval","status":400,"expect":{"error":"parse_exception"}}
-{"id":"reindex","method":"POST","path":"/_reindex","uri":"/_reindex?refresh=true","body":"{\"source\":{\"index\":\"nmbrs-books\"},\"dest\":{\"index\":\"nmbrs-copy\"}}","status":200,"expect":{"keys":["batches","created","deleted","failures","noops","requests_per_second","retries","throttled_millis","throttled_until_millis","timed_out","took","total","updated","version_conflicts"]}}
+{"id":"reindex","method":"POST","path":"/_reindex","uri":"/_reindex?refresh=true","body":"{\"source\":{\"index\":\"nmbrs-books\"},\"dest\":{\"index\":\"nmbrs-copy\"}}","status":200,"expect":{"keys":["batches","created","deleted","failures","noops","requests_per_second","retries","throttled_millis","throttled_until_millis","timed_out","took","total","updated","version_conflicts"],"created":3,"updated":0,"deleted":0,"total":3,"failures":[],"version_conflicts":0}}
 {"id":"reindex-rethrottle","method":"POST","path":"/_reindex/{task_id}/_rethrottle","uri":"/_reindex/nmbrs:1/_rethrottle","status":400,"expect":{"error":"illegal_argument_exception"}}
 {"id":"render-search-template","method":"POST","path":"/_render/template/{id}","uri":"/_render/template/1","status":400,"expect":{"error":"parse_exception"}}
 {"id":"rollup-get-jobs","method":"GET","path":"/_rollup/job/{id}","uri":"/_rollup/job/1","status":200,"expect":{"keys":["jobs"]}}
@@ -370,7 +370,7 @@
 {"id":"rollup-delete-job","method":"DELETE","path":"/_rollup/job/{id}","uri":"/_rollup/job/1","status":404,"expect":{"error":"resource_not_found_exception"}}
 {"id":"rollup-get-rollup-caps","method":"GET","path":"/_rollup/data/{id}","uri":"/_rollup/data/1","status":200,"expect":{"keys":[]}}
 {"id":"rollup-get-rollup-index-caps","method":"GET","path":"/{index}/_rollup/data","uri":"/nmbrs-books/_rollup/data","status":200,"expect":{"keys":[]}}
-{"id":"rollup-rollup-search","method":"POST","path":"/{index}/_rollup_search","uri":"/nmbrs-books/_rollup_search","status":200,"expect":{"keys":["_shards","hits","timed_out","took"]}}
+{"id":"rollup-rollup-search","method":"POST","path":"/{index}/_rollup_search","uri":"/nmbrs-books/_rollup_search","status":200,"expect":{"keys":["_shards","hits","timed_out","took"],"total":{"value":3,"relation":"eq"},"docs":{"1":{"title":"Dune"},"2":{"title":"Dune"},"3":{"title":"Children of Dune"}}}}
 {"id":"rollup-start-job","method":"POST","path":"/_rollup/job/{id}/_start","uri":"/_rollup/job/1/_start","status":404,"expect":{"error":"resource_not_found_exception"}}
 {"id":"rollup-stop-job","method":"POST","path":"/_rollup/job/{id}/_stop","uri":"/_rollup/job/1/_stop","status":404,"expect":{"error":"resource_not_found_exception"}}
 {"id":"scripts-painless-execute","method":"POST","path":"/_scripts/painless/_execute","uri":"/_scripts/painless/_execute","status":400,"expect":{"error":"parse_exception"}}
@@ -387,7 +387,7 @@
 {"id":"search-application-search","method":"POST","path":"/_application/search_application/{name}/_search","uri":"/_application/search_application/nmbrs-alias/_search","status":403,"expect":{"error":"security_exception"}}
 {"id":"search-mvt","method":"GET","path":"/{index}/_mvt/{field}/{zoom}/{x}/{y}","uri":"/nmbrs-books/_mvt/title/0/0/0","status":400,"expect":{"error":"search_phase_execution_exception"}}
 {"id":"search-shards","method":"POST","path":"/{index}/_search_shards","uri":"/nmbrs-books/_search_shards","status":200,"expect":{"keys":["indices","nodes","shards"]}}
-{"id":"search-template","method":"POST","path":"/{index}/_search/template","uri":"/nmbrs-books/_search/template","body":"{\"source\":\"{\\\"query\\\":{\\\"match_all\\\":{}}}\"}","status":200,"expect":{"keys":["_shards","hits","timed_out","took"]}}
+{"id":"search-template","method":"POST","path":"/{index}/_search/template","uri":"/nmbrs-books/_search/template","body":"{\"source\":\"{\\\"query\\\":{\\\"match_all\\\":{}}}\"}","status":200,"expect":{"keys":["_shards","hits","timed_out","took"],"total":{"value":3,"relation":"eq"},"docs":{"1":{"title":"Dune"},"2":{"title":"Dune"},"3":{"title":"Children of Dune"}}}}
 {"id":"searchable-snapshots-cache-stats","method":"GET","path":"/_searchable_snapshots/{node_id}/cache/stats","uri":"/_searchable_snapshots/_local/cache/stats","status":200,"expect":{"keys":["nodes"]}}
 {"id":"searchable-snapshots-clear-cache","method":"POST","path":"/{index}/_searchable_snapshots/cache/clear","uri":"/nmbrs-books/_searchable_snapshots/cache/clear","status":404,"expect":{"error":"resource_not_found_exception"}}
 {"id":"searchable-snapshots-mount","method":"POST","path":"/_snapshot/{repository}/{snapshot}/_mount","uri":"/_snapshot/nmbrs-missing/nmbrs-missing/_mount","status":400,"expect":{"error":"parse_exception"}}
@@ -485,7 +485,7 @@
 {"id":"sql-delete-async","method":"DELETE","path":"/_sql/async/delete/{id}","uri":"/_sql/async/delete/1","status":400,"expect":{"error":"illegal_argument_exception"}}
 {"id":"sql-get-async","method":"GET","path":"/_sql/async/{id}","uri":"/_sql/async/1","status":400,"expect":{"error":"illegal_argument_exception"}}
 {"id":"sql-get-async-status","method":"GET","path":"/_sql/async/status/{id}","uri":"/_sql/async/status/1","status":400,"expect":{"error":"illegal_argument_exception"}}
-{"id":"sql-query","method":"GET","path":"/_sql","uri":"/_sql","body":"{\"query\":\"SELECT 1 AS n\"}","status":200,"expect":{"keys":["columns","rows"]}}
+{"id":"sql-query","method":"GET","path":"/_sql","uri":"/_sql","body":"{\"query\":\"SELECT 1 AS n\"}","status":200,"expect":{"keys":["columns","rows"],"columns":[{"name":"n","type":"integer"}],"values":[[1]]}}
 {"id":"sql-translate","method":"GET","path":"/_sql/translate","uri":"/_sql/translate","status":400,"expect":{"error":"parse_exception"}}
 {"id":"ssl-certificates","method":"GET","path":"/_ssl/certificates","uri":"/_ssl/certificates","status":405,"expect":{"error":"text"}}
 {"id":"synonyms-get-synonym","method":"GET","path":"/_synonyms/{id}","uri":"/_synonyms/1","status":404,"expect":{"error":"resource_not_found_exception"}}
@@ -517,7 +517,7 @@
 {"id":"transform-stop-transform","method":"POST","path":"/_transform/{transform_id}/_stop","uri":"/_transform/nmbrs-missing/_stop","status":404,"expect":{"error":"resource_not_found_exception"}}
 {"id":"transform-update-transform","method":"POST","path":"/_transform/{transform_id}/_update","uri":"/_transform/nmbrs-missing/_update","status":400,"expect":{"error":"parse_exception"}}
 {"id":"transform-upgrade-transforms","method":"POST","path":"/_transform/_upgrade","guarded":true,"uri":"/_transform/_upgrade?nmbrs_invalid=true","status":400,"expect":{"error":"illegal_argument_exception"}}
-{"id":"update-by-query","method":"POST","path":"/{index}/_update_by_query","uri":"/nmbrs-books/_update_by_query","body":"{\"query\":{\"match_none\":{}}}","status":200,"expect":{"keys":["batches","deleted","failures","noops","requests_per_second","retries","throttled_millis","throttled_until_millis","timed_out","took","total","updated","version_conflicts"]}}
+{"id":"update-by-query","method":"POST","path":"/{index}/_update_by_query","uri":"/nmbrs-books/_update_by_query","body":"{\"query\":{\"match_none\":{}}}","status":200,"expect":{"keys":["batches","deleted","failures","noops","requests_per_second","retries","throttled_millis","throttled_until_millis","timed_out","took","total","updated","version_conflicts"],"updated":0,"deleted":0,"total":0,"failures":[],"version_conflicts":0}}
 {"id":"update-by-query-rethrottle","method":"POST","path":"/_update_by_query/{task_id}/_rethrottle","uri":"/_update_by_query/nmbrs:1/_rethrottle","status":400,"expect":{"error":"illegal_argument_exception"}}
 {"id":"watcher-ack-watch","method":"POST","path":"/_watcher/watch/{watch_id}/_ack/{action_id}","uri":"/_watcher/watch/nmbrs-missing/_ack/nmbrs-missing","status":403,"expect":{"error":"security_exception"}}
 {"id":"watcher-activate-watch","method":"POST","path":"/_watcher/watch/{watch_id}/_activate","uri":"/_watcher/watch/nmbrs-missing/_activate","status":403,"expect":{"error":"security_exception"}}

@@ -198,11 +198,27 @@ def project(op, value):
     ]:
         if field in value:
             result[field] = value[field]
+    if op in ("reindex", "update-by-query", "delete-by-query"):
+        for field in (
+            "created",
+            "updated",
+            "deleted",
+            "total",
+            "failures",
+            "version_conflicts",
+        ):
+            if field in value:
+                result[field] = value[field]
+    if op in ("sql-query", "esql-query"):
+        result["columns"] = value.get("columns")
+        result["values"] = value.get("rows", value.get("values"))
+    if op == "async-search-submit":
+        result["response"] = project("search", value.get("response"))
     if op == "indices-analyze":
         result["tokens"] = [item.get("token") for item in value.get("tokens", [])]
     if op in ("indices-get", "indices-get-mapping"):
         result["mapping"] = value.get(INDEX, {}).get("mappings")
-    if op == "search":
+    if op in ("search", "search-template", "fleet-search", "rollup-rollup-search"):
         hits = value.get("hits", {})
         result["total"] = hits.get("total")
         result["docs"] = {
@@ -315,7 +331,11 @@ def compare(records, expected):
                 f"Expected cycle {cycle} ({op}), got {actual['cycle']} ({actual['op']})"
             )
         if actual["status"] != "ok":
-            yield op, "status"
+            kind = actual.get("error_name", "")
+            match = re.fullmatch(r"HttpStatus([234]\d\d)", kind)
+            if actual["status"] != "error" or not match:
+                raise ValueError(f"{op}: failed operation ({kind or actual['status']})")
+            yield op, "HTTP " + match[1]
         elif project(op, actual.get("body")) != row["expect"]:
             yield op, "body"
 
