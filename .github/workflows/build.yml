@@ -88,6 +88,9 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
+      - name: Check Elasticsearch v8 workload
+        run: python3 -m unittest discover workloads/elasticsearch
+
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update

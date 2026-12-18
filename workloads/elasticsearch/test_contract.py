@@ -1,0 +1,84 @@
+# Copyright (C) 2026, Ferrosa, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import unittest
+import contract as api
+
+
+class Contract(unittest.TestCase):
+    def test_manifest(self):
+        rows = list(api.cases())
+        self.assertEqual(len(rows), 540)
+        self.assertEqual(len({r["id"] for r in rows}), 540)
+        self.assertEqual(len({(r["method"], r["path"]) for r in rows}), 540)
+        self.assertEqual(len({r["path"] for r in rows}), 422)
+
+    def test_wrong_or_missing_error(self):
+        expected = {"error": "index_not_found_exception"}
+        self.assertNotEqual(api.project("get", {}), expected)
+        self.assertNotEqual(
+            api.project("get", {"error": {"type": "unsupported"}}), expected
+        )
+
+    def test_published_operation_inventory(self):
+        import hashlib
+
+        operations = sorted(
+            f"{r['id']} {r['method']} {r['path']}\n" for r in api.cases()
+        )
+        self.assertEqual(
+            hashlib.sha256("".join(operations).encode()).hexdigest(),
+            "77130b4f88c08a96cc265de36f41278a5eb722e51ad499a01b215702bc6cbf91",
+        )
+        for row in api.cases():
+            self.assertTrue(row["uri"].startswith("/"))
+            self.assertNotIn("{", row["uri"])
+            self.assertEqual(api.fields(row)["ok_status"], str(row["status"]))
+            if row.get("guarded"):
+                self.assertGreaterEqual(row["status"], 400)
+            if row["id"] in ("bulk", "msearch"):
+                self.assertTrue(row["body"].endswith("\n"))
+
+    def test_missing_extra_duplicate_and_reordered_cycles(self):
+        rows = [
+            {"id": "a", "expect": {"empty": True}},
+            {"id": "b", "expect": {"empty": True}},
+        ]
+        a, b = (
+            {"cycle": i, "op": r["id"], "status": "ok", "body": ""}
+            for i, r in enumerate(rows)
+        )
+        self.assertEqual(list(api.compare([a, b], rows)), [])
+        for actual in ([a], [a, b, b], [a, a], [b, a]):
+            with self.assertRaises(ValueError):
+                list(api.compare(actual, rows))
+
+    def test_wrong_status_or_source(self):
+        row = {
+            "id": "get",
+            "expect": api.project("get", {"_source": {"title": "Dune"}}),
+        }
+        record = {
+            "cycle": 0,
+            "op": "get",
+            "status": "ok",
+            "body": {"_source": {"title": "Other"}},
+        }
+        self.assertEqual(dict(api.compare([record], [row])), {"get": "body"})
+        record["status"] = "error"
+        self.assertEqual(dict(api.compare([record], [row])), {"get": "status"})
+
+    def test_bad_spec(self):
+        with self.assertRaises(ValueError):
+            api.requests(api.REFERENCE)
