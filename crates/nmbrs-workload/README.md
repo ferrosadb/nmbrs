@@ -26,6 +26,11 @@ End users normally install the [`nmbrs`](https://crates.io/crates/nmbrs) CLI
 and write workload YAML. Depend on this crate when you need to read, inspect
 or check workloads from Rust. Adapter authors need it for the `ParsedOp` type.
 
+For HTTP operations with an explicit JSON or NDJSON `content_type`, the
+parser preserves square brackets in the request `body`. Arrays such as
+`[null]` and strings such as `"A[B]"` pass through unchanged. Use the
+operation’s `capture` map to select values from the response.
+
 ## The workload model (`model`)
 
 `Workload` is the parsed document. Its main fields:
