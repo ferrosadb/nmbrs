@@ -4,6 +4,13 @@
 use super::*;
 use compare::*;
 use run::*;
+
+// Cargo redirects TMPDIR to target/test-tmp, absent on a clean checkout.
+fn fixture_dir() -> tempfile::TempDir {
+    fs::create_dir_all(std::env::temp_dir()).unwrap();
+    tempfile::tempdir().unwrap()
+}
+
 #[test]
 fn transaction_boundaries() {
     assert_eq!(
@@ -17,7 +24,7 @@ fn transaction_boundaries() {
 }
 #[test]
 fn scheduled_then_optional() {
-    let root = tempfile::tempdir().unwrap();
+    let root = fixture_dir();
     let p = root.path();
     fs::create_dir(p.join("sql")).unwrap();
     for n in ["a", "b", "extra"] {
@@ -69,8 +76,8 @@ fn private_hosts_only() {
 }
 #[test]
 fn script_status() {
-    let a = tempfile::tempdir().unwrap();
-    let b = tempfile::tempdir().unwrap();
+    let a = fixture_dir();
+    let b = fixture_dir();
     let x = json!({"id":"t","exit":0,"bytes":10});
     let check = |y: &V| script(a.path(), b.path(), &x, y).unwrap();
     assert_eq!(check(&json!({"exit":2}))["status"], "incomplete");
