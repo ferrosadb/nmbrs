@@ -8,9 +8,9 @@ and path with a concrete request and a response recorded on Elasticsearch
 operation. Query options, licensed features and request variants need
 additional cases.
 
-The [runner](contract.py) writes a single ordered HTTP phase. It creates
+The [inventory](v8.yaml) runs as one ordered HTTP phase. It creates
 an index, writes three books, exercises the APIs, then updates and deletes
-documents. It compares the exact HTTP status through the adapter and checks
+documents. The [Rust checker](../../crates/nmbrs/examples/elastic_check.rs) compares the exact HTTP status through the adapter and checks
 each recorded cycle in order. Checks include JSON keys, error types, search
 IDs and sources, mappings and tokens. CAT arrays and text reports have
 type checks only. Node IDs, timings and generated identifiers vary.
@@ -31,7 +31,6 @@ changes cluster resources, including connectors and indexes. Never run it
 against a shared cluster. Use a fresh data directory for every invocation.
 
 ```sh
-python3 -m unittest discover workloads/elasticsearch
 cargo build --locked -p nmbrs --bin nmbrs
 export ES_HOME=/path/to/elasticsearch-8.19.0
 "$ES_HOME/bin/elasticsearch" -Ediscovery.type=single-node \
@@ -41,20 +40,24 @@ export ES_HOME=/path/to/elasticsearch-8.19.0
   -Ecluster.name=nmbrs-es819-isolated -Enode.name=nmbrs-es819
 ```
 
-In another terminal, run one command against that instance.
+In another terminal, run the workload and check its recorded responses.
+The HTTP adapter enforces the status on each request. The checker matches
+the response fields and requires each operation in order. It exits with
+an error on a missed, extra or mismatched cycle.
 
 ```sh
-python3 workloads/elasticsearch/contract.py --nmbrs target/debug/nmbrs
+target/debug/nmbrs run workload=workloads/elasticsearch/v8.yaml
+cargo run --locked -p nmbrs --example elastic_check -- workloads/elasticsearch/v8.jsonl v8-results.jsonl
 ```
 
-Stop the process after each run. To regenerate the reference, start a
-fresh instance and run the following commands instead. The generator
-checks the published file's SHA-256 before sending workload requests.
-Review changes against another fresh instance using the command above.
+Use a fresh disposable node for the query cases. To select another
+compatible server, append `endpoint=http://127.0.0.1:19220` to the run
+command. The reference assumes Elasticsearch 8.19.0 with security and
+machine learning disabled.
 
 ```sh
-curl -fsSL https://www.elastic.co/docs/api/doc/elasticsearch/v8.json -o /tmp/elastic-v8.json
-python3 workloads/elasticsearch/contract.py --record /tmp/elastic-v8.json
+target/debug/nmbrs run workload=workloads/elasticsearch/behavior.yaml
+cargo run --locked -p nmbrs --example elastic_check -- workloads/elasticsearch/behavior.jsonl behavior-results.jsonl
 ```
 
 The operation inventory comes from Elastic's Elasticsearch OpenAPI
@@ -62,7 +65,7 @@ specification under the [Apache License 2.0](https://www.apache.org/licenses/LIC
 
 ## Query regressions
 
-[behavior.py](behavior.py) builds a second workload with 14 setup requests
+[behavior.yaml](behavior.yaml) runs 14 setup requests
 and 138 queries. Run it on a fresh node. It creates `nmbrs-edge` and
 indexes twelve documents. Their text fields contain increasing prefixes
 of the same ten words. Changing the required match count by one changes
@@ -80,20 +83,3 @@ The issues supply scenarios. Elasticsearch 8.19.0 supplies the expected
 responses in [behavior.jsonl](behavior.jsonl). Compare exact totals, hit
 IDs including multiplicity, and each constant score. Tied hits may arrive
 in any order. The workload does not compare BM25 scores.
-
-Use the disposable node above. Run the following commands from the
-repository root with a fresh data directory for each command.
-
-```sh
-python3 workloads/elasticsearch/behavior.py 19219 > /tmp/behavior.jsonl
-PYTHONPATH=workloads/elasticsearch python3 - <<'PY'
-from pathlib import Path
-import behavior, contract
-contract.check_node(19219)
-failures = contract.replay(Path("target/debug/nmbrs"), 19219, behavior.REFERENCE, behavior.project)
-if failures:
-    raise SystemExit(str(failures))
-PY
-```
-
-Review the recorded file against the checked-in reference before replacing it.
