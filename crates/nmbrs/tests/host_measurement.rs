@@ -122,12 +122,14 @@ fn every_series_of_the_sampler_keeps_every_window() {
     let (printed, ok) = run(
         &dir,
         &workload,
-        &["sysmon=cpu,io,net,proc", "sysmon_interval=250ms"],
+        &["sysmon=cpu,io,net,proc,ram", "sysmon_interval=250ms"],
     );
     assert!(ok, "{printed}");
     assert!(printed.contains("every 250ms"), "{printed}");
 
     let conn = rusqlite::Connection::open(dir.join("sessions/s/metrics.db")).expect("open store");
+    // Include fixed host and process metrics so even a runner with one disk
+    // and one interface exercises more than eight concurrent series.
     let mut stmt = conn
         .prepare(
             "SELECT name.value, sv.instance_id, COUNT(*) \
@@ -135,7 +137,9 @@ fn every_series_of_the_sampler_keeps_every_window() {
              JOIN instance_label name \
                ON name.instance_id = sv.instance_id AND name.key = '__name__' \
              WHERE name.value IN ('sysmon_cpu_util', 'sysmon_net_rx_bytes_per_s', \
-                                  'sysmon_io_read_bytes_per_s', 'sysmon_proc_rss_bytes') \
+                                  'sysmon_io_read_bytes_per_s', 'sysmon_proc_rss_bytes', \
+                                  'sysmon_cpu_core_p25', 'sysmon_cpu_core_p50', 'sysmon_cpu_core_p75', \
+                                  'sysmon_ram_util', 'sysmon_proc_threads', 'sysmon_proc_cpu_cores') \
              GROUP BY 1, 2",
         )
         .expect("prepare");

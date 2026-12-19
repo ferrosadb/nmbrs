@@ -76,7 +76,7 @@ $ ./service.yaml cycles=100 concurrency=4 rate=1000
 
 **Adapters** — Protocol drivers for:
 - stdout (debugging, dry-run, format=json/csv/stmt)
-- [Elasticsearch v8](workloads/elasticsearch/README.md) (540 HTTP operations with recorded response checks)
+- [Elasticsearch v8](workloads/elasticsearch/README.md) (540 HTTP operations and 138 query regressions with recorded response checks)
 - HTTP (REST APIs, configurable timeouts, Basic authentication and JSON Pointer row selection)
 - [PostgreSQL](crates/nmbrs-adapter-pg/README.md) (`adapter=pg`, simple queries, prepared statements and COPY)
 - [Bolt](crates/nmbrs-adapter-bolt/README.md) (`adapter=bolt`, Cypher over Bolt 5.0 or 4.4)
