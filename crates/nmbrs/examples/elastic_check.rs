@@ -43,6 +43,7 @@ fn matches_response(expected: &Value, body: &Value) -> bool {
         "total" if fields.contains_key("docs") || fields.contains_key("ids") => {
             want == &body["hits"]["total"]
         }
+        "total_absent" => want == true && hits.is_some() && body["hits"].get("total").is_none(),
         "order" => hits.is_some_and(|rows| {
             want.as_array()
                 .is_some_and(|ids| ids.iter().eq(rows.iter().map(|row| &row["_id"])))
@@ -121,6 +122,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn disabled_total_requires_absence_and_checks_aggregation_values() {
+        let expected = json!({"total_absent":true,"docs":{},"aggregations":{"net":{"value":3.5}}});
+        let mut body = json!({"hits":{"hits":[]},"aggregations":{"net":{"value":3.5}}});
+        assert!(matches_response(&expected, &body));
+        body["aggregations"]["net"]["value"] = json!(0);
+        assert!(!matches_response(&expected, &body));
+        body["aggregations"]["net"]["value"] = json!(3.5);
+        body["hits"]["total"] = Value::Null;
+        assert!(!matches_response(&expected, &body));
+    }
 
     #[test]
     fn plain_and_typed_failures_are_distinct() {

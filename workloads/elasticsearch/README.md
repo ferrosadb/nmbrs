@@ -86,9 +86,9 @@ in any order. The workload does not compare BM25 scores.
 
 ## Application examples
 
-[examples.yaml](examples.yaml) runs 38 requests using original fixtures
-and records the expected status, document IDs, selected sources and totals
-in [examples.jsonl](examples.jsonl). Run it on an empty disposable node.
+[examples.yaml](examples.yaml) runs 124 requests using original fixtures
+and checks HTTP status, bulk item IDs, sources, order, totals and aggregation
+results against [examples.jsonl](examples.jsonl). Run it on an empty disposable node.
 
 ```sh
 target/debug/nmbrs run workload=workloads/elasticsearch/examples.yaml
@@ -109,3 +109,29 @@ cargo run --locked -p nmbrs --example elastic_check -- workloads/elasticsearch/e
 
 These workflows exercise HTTP requests on Elasticsearch 8.19.0. They do
 not launch the historical Java or PHP clients.
+
+### From import to query
+
+The next 18 datasets each start with an explicit mapping and a bulk request.
+Together they write 69 documents and run 50 searches. Each bulk item must
+match its input ID in sequence. A successful HTTP status alone cannot detect
+a rejected document. The 26 aggregation searches check the full aggregation
+object, including bucket order and counts outside the requested size.
+
+| Elastic source | Workload prefixes | Checks |
+| --- | --- | --- |
+| [Public datasets](https://github.com/elastic/examples/tree/6d86454ebb7a850bcd7e80abe86fe683370018a6/Exploring%20Public%20Datasets) | `cdc`, `donorschoose`, `earthquakes`, `nhl`, `restaurants`, `traffic`, `usfec` | Missing rates, repeated subjects, magnitude and depth boundaries, shot coordinates, top cuisines, injury counts and refunds |
+| [Speed Layer](https://github.com/elastic/examples/blob/6d86454ebb7a850bcd7e80abe86fe683370018a6/Speed%20Layer/dev_console.json) | `transactions` | Account history, matching versus filtering, date cutoff, latest first, daily volume and optional hit totals |
+| [Common formats](https://github.com/elastic/examples/tree/6d86454ebb7a850bcd7e80abe86fe683370018a6/Common%20Data%20Formats) | `web`, `cef`, `twitter` | Apache and Nginx errors, JSON and Plus events, CEF login events, recent topics |
+| [Search inputs](https://github.com/elastic/examples/tree/6d86454ebb7a850bcd7e80abe86fe683370018a6/Alerting/Sample%20Watches) and [security analytics](https://github.com/elastic/examples/tree/6d86454ebb7a850bcd7e80abe86fe683370018a6/Security%20Analytics) | `hosts`, `cef`, `connections`, `audit` | Host silence, disk and CPU metrics, failed logins, ports, DNS exclusions, new processes, users across hosts and account changes |
+| [Canvas data](https://github.com/elastic/examples/tree/6d86454ebb7a850bcd7e80abe86fe683370018a6/canvas) | `ama`, `coffee` | Read back imported surveys and beverage events and group the results by topic or drink |
+| [Maps](https://github.com/elastic/examples/tree/6d86454ebb7a850bcd7e80abe86fe683370018a6/Maps) | `maps` | Numeric latitude and longitude bounds and region counts |
+| [Indicator data](https://github.com/elastic/examples/tree/6d86454ebb7a850bcd7e80abe86fe683370018a6/Security%20Analytics/ACSC2020-008_IOCs) | `indicators` | Address and domain membership and time-filtered observations |
+
+These are v8 search adaptations. Where a source supplies data for a UI, the
+fixture tests the underlying data questions. Time windows use a fixed clock.
+For host and network examples, separate filtered searches check the inputs
+to comparisons. They do not exercise chained watches, nested or pipeline
+aggregations, or distinct-count estimators. The map uses numeric coordinates
+and does not test GeoJSON shapes or reverse geocoding. This workload needs
+no Kibana, external feeds, commercial features or cluster administration.
