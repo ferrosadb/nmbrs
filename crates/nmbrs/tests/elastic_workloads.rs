@@ -9,7 +9,7 @@ use std::path::Path;
 #[test]
 fn elastic_workloads_match_recorded_cycles() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../workloads/elasticsearch");
-    for (name, count) in [("v8", 540), ("behavior", 152)] {
+    for (name, count) in [("v8", 540), ("behavior", 152), ("examples", 38)] {
         let yaml = std::fs::read_to_string(root.join(format!("{name}.yaml"))).unwrap();
         let reference = std::fs::read_to_string(root.join(format!("{name}.jsonl"))).unwrap();
         let workload: Value = serde_yaml::from_str(&yaml).unwrap();

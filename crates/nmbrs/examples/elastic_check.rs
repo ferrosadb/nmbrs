@@ -43,6 +43,10 @@ fn matches_response(expected: &Value, body: &Value) -> bool {
         "total" if fields.contains_key("docs") || fields.contains_key("ids") => {
             want == &body["hits"]["total"]
         }
+        "order" => hits.is_some_and(|rows| {
+            want.as_array()
+                .is_some_and(|ids| ids.iter().eq(rows.iter().map(|row| &row["_id"])))
+        }),
         "ids" => hits.is_some_and(|rows| {
             let mut ids: Vec<_> = rows.iter().filter_map(|h| h["_id"].as_str()).collect();
             ids.sort_unstable();
@@ -85,10 +89,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut mismatches = 0;
     for (cycle, line) in expected.enumerate() {
         let case: Value = serde_json::from_str(&line?)?;
-        let record: Value = serde_json::from_str(&actual.next().ok_or("missing cycle")??)?;
+        let mut record: Value = serde_json::from_str(&actual.next().ok_or("missing cycle")??)?;
         let id = case["id"].as_str().ok_or("missing operation ID")?;
         if record["cycle"] != cycle || record["op"] != id {
             return Err(format!("expected cycle {cycle} ({id})").into());
+        }
+        // The scheduler adds a duration only after the first lifecycle run.
+        if id == "indices-get-data-lifecycle-stats"
+            && record["body"]["last_run_duration_in_millis"].is_u64()
+            && let Some(obj) = record["body"].as_object_mut()
+        {
+            obj.remove("last_run_duration_in_millis");
         }
         if record["status"] != "ok" || !matches_response(&case["expect"], &record["body"]) {
             eprintln!("{id}: response mismatch ({})", record["status"]);

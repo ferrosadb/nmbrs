@@ -2757,7 +2757,22 @@ fn normalize_op_object(
             });
         }
     }
-    for value in op_fields.values_mut() {
+    // In a JSON request body [null] is a one-element array and "[key]"
+    // is text. Response captures still come from the explicit capture map.
+    let json_body = op_fields
+        .get("content_type")
+        .and_then(JVal::as_str)
+        .and_then(|mime| mime.split(';').next())
+        .is_some_and(|mime| {
+            let mime = mime.trim();
+            mime.eq_ignore_ascii_case("application/json")
+                || mime.eq_ignore_ascii_case("application/x-ndjson")
+                || mime.ends_with("+json")
+        });
+    for (key, value) in &mut op_fields {
+        if key == "body" && json_body {
+            continue;
+        }
         if let serde_json::Value::String(s) = value {
             let parsed = crate::bindpoints::parse_capture_points(s);
             if parsed.captures.is_empty() {
@@ -5375,6 +5390,30 @@ phases:
 "#;
         super::parse_workload(yaml, &HashMap::new())
             .expect("idempotent phase outside loop should parse");
+    }
+
+    #[test]
+    fn json_body_arrays_are_not_capture_points() {
+        let yaml = r#"
+scenarios:
+  default: [probe]
+phases:
+  probe:
+    cycles: 1
+    ops:
+      send:
+        adapter: http
+        method: POST
+        uri: http://localhost/
+        content_type: application/json
+        body: '[[null],[true],[false],"A[B]"]'
+        capture:
+          result: "/status"
+"#;
+        let wl = super::parse_workload(yaml, &HashMap::new()).unwrap();
+        let op = &wl.phases["probe"].ops[0];
+        assert_eq!(op.captures.len(), 1);
+        assert_eq!(op.captures[0].as_name, "result");
     }
 
     /// Declarative `capture:` map block on an op produces

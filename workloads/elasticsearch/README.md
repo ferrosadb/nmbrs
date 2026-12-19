@@ -83,3 +83,29 @@ The issues supply scenarios. Elasticsearch 8.19.0 supplies the expected
 responses in [behavior.jsonl](behavior.jsonl). Compare exact totals, hit
 IDs including multiplicity, and each constant score. Tied hits may arrive
 in any order. The workload does not compare BM25 scores.
+
+## Application examples
+
+[examples.yaml](examples.yaml) runs 38 requests using original fixtures
+and records the expected status, document IDs, selected sources and totals
+in [examples.jsonl](examples.jsonl). Run it on an empty disposable node.
+
+```sh
+target/debug/nmbrs run workload=workloads/elasticsearch/examples.yaml
+cargo run --locked -p nmbrs --example elastic_check -- workloads/elasticsearch/examples.jsonl examples-results.jsonl
+```
+
+- The [Java recipe servlet](https://github.com/elastic/examples/blob/6d86454ebb7a850bcd7e80abe86fe683370018a6/Search/recipe_search_java/src/main/java/com/elastic/recipe/SearchRecipesServlet.java)
+  uses simple query strings and offset pagination. Sorting by preparation
+  time fixes the page order even when relevance scores tie.
+- The [PHP recipe search](https://github.com/elastic/examples/blob/6d86454ebb7a850bcd7e80abe86fe683370018a6/Search/recipe_search_php/public/advanced.php)
+  combines ingredient and direction matches, tags, servings and time limits.
+  The requests use v8 typeless routes and Boolean filters. Requiring each
+  selected tag replaces the old minimum-match option on a terms query.
+- The [error log alert](https://github.com/elastic/examples/blob/6d86454ebb7a850bcd7e80abe86fe683370018a6/Alerting/Sample%20Watches/errors_in_logs/watch.json)
+  combines a message or severity match with an inclusive timestamp cutoff.
+  The test fixes the clock, requests only the message and checks newest-first
+  order. It covers the search input. It does not install a watch or send alerts.
+
+These workflows exercise HTTP requests on Elasticsearch 8.19.0. They do
+not launch the historical Java or PHP clients.
