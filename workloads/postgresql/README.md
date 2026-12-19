@@ -16,7 +16,7 @@ but provides no sandbox for SQL, psql commands, or native regression libraries.
   supplies 243 scheduled scripts and two extra scripts under the PostgreSQL License.
   Use the psql executable and regress shared library built from that tree.
   The driver requires all 245 files, including numeric_big and reindex_catalog.
-- Install Python 3.11+ and PyYAML. Build the fork with
+- Build the fork with
   `cargo build --locked -p nmbrs --bin nmbrs`. The database under test should
   use its release build for timing.
 
@@ -31,7 +31,10 @@ git -C "$lab/sqltest" checkout --detach 1951ddffaef7943c4efd68926a1e7b90b746eca9
 git clone https://github.com/postgres/postgres "$lab/postgres"
 git -C "$lab/postgres" checkout --detach 0052a0b245d5c15a5d68dbd112ef860718ae78f9
 (cd "$lab/postgres" && ./configure --prefix="$lab/pg" && make -j4 && make install && make -C src/test/regress all)
-python3 -m unittest discover -s workloads/postgresql
+cargo test --locked -p xtask --example pg_surface
+cargo build --locked -p xtask --example pg_surface
+surface="${CARGO_TARGET_DIR:-$root/target}/debug/examples/pg_surface"
+nmbrs="${CARGO_TARGET_DIR:-$root/target}/debug/nmbrs"
 ```
 
 ## Run a pair
@@ -53,12 +56,12 @@ pair() {
     for side in "$2" "$3"; do
       if [ "$side" = ref ]; then port=$REF_PORT; user=$REF_USER; pw=$REF_PASSFILE
       else port=$TARGET_PORT; user=$TARGET_USER; pw=$TARGET_PASSFILE; fi
-      python3 surface.py run "$suite" --disposable --source "$src" \
-        --nmbrs "$root/target/debug/nmbrs" --psql "$lab/pg/bin/psql" \
+      "$surface" run "$suite" --disposable --source "$src" \
+        --nmbrs "$nmbrs" --psql "$lab/pg/bin/psql" \
         --port "$port" --user "$user" --password-file "$pw" --db "$db" \
         --out "$lab/$trial/$side-$suite" || return 1
     done
-    python3 surface.py compare "$lab/$trial/ref-$suite" "$lab/$trial/target-$suite" \
+    "$surface" compare "$lab/$trial/ref-$suite" "$lab/$trial/target-$suite" \
       --out "$lab/$trial/diff-$suite" || test -s "$lab/$trial/diff-$suite/summary.json" || return 1
   done
 }
@@ -75,18 +78,18 @@ paths. The generated surface.yaml and nmbrs session are in each run folder.
 
 ```sh
 for suite in sqltest regress; do
-  python3 latency.py --pair "$lab/1/ref-$suite" "$lab/1/target-$suite" \
+  "$surface" latency --pair "$lab/1/ref-$suite" "$lab/1/target-$suite" \
     --pair "$lab/2/ref-$suite" "$lab/2/target-$suite" \
     --pair "$lab/3/ref-$suite" "$lab/3/target-$suite" \
     --out "$lab/score-$suite"
 done
-python3 report.py --source "$lab/sqltest" --postgres "$lab/postgres" --sql "$lab/1/diff-sqltest" \
+"$surface" report --source "$lab/sqltest" --postgres "$lab/postgres" --sql "$lab/1/diff-sqltest" \
   --regress "$lab/1/diff-regress" --sql-time "$lab/score-sqltest" \
   --regress-time "$lab/score-regress" --label "Pair 1 correctness, three-pair timing" \
   --out "$lab/report.html"
 ```
 
-Run report.py without either timing option for a single correctness pair.
+Run `pg_surface report` without either timing option for a single correctness pair.
 The compare command exits 1 on differences, 2 on incomplete cases.
 Latency exits 1 for any slow case and 2 for missing coverage when there
 are no slow cases. Missing, duplicate or reordered records invalidate the
@@ -106,7 +109,7 @@ comparison. A successful invocation of run alone only confirms dispatch.
   loopback worker. The worker accepts only the next pinned script ID under
   a random run token. It launches psql with the entire file, including COPY,
   reconnects, variables and meta commands. Replay is serial in schedule
-  order with the extras last. Run through surface.py because the local worker
+  order with the extras last. Run through `pg_surface run` because the local worker
   lives only for that run. HTTP 200 records dispatch. Script exit, echoed
   output, query results and source-line SQLSTATEs determine conformance.
   This is differential testing against a running reference. It does not
