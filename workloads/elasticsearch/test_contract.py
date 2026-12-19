@@ -13,10 +13,47 @@
 # limitations under the License.
 
 import unittest
+import behavior
 import contract as api
 
 
 class Contract(unittest.TestCase):
+    def test_query_inventory(self):
+        rows = list(api.cases(behavior.REFERENCE))
+        self.assertEqual(len({r["id"] for r in rows}), 152)
+        for row, case in zip(rows, behavior.requests(), strict=True):
+            op, method, uri, data = case
+            self.assertEqual((row["id"], row["method"], row["uri"]), (op, method, uri))
+            self.assertEqual(
+                row.get("body"), api.compact(data) if data is not None else None
+            )
+            if op.startswith("edge-query-"):
+                ids = row["expect"]["ids"]
+                self.assertEqual(len(set(ids)), len(ids))
+                self.assertEqual(
+                    row["expect"]["total"], {"value": len(ids), "relation": "eq"}
+                )
+
+    def test_wrong_hit_with_correct_total_fails(self):
+        def project(ids):
+            return behavior.project(
+                "edge-query-test",
+                {
+                    "hits": {
+                        "total": {"value": 2, "relation": "eq"},
+                        "hits": [{"_id": i} for i in ids],
+                    }
+                },
+            )
+
+        self.assertEqual(project("ab"), project("ba"))
+        self.assertNotEqual(project("ab"), project("ac"))
+        self.assertNotEqual(project("ab"), project("aa"))
+
+    def test_brackets_in_values_are_not_workload_bindings(self):
+        row = dict(id="probe", method="POST", uri="/", status=200, body='["A[B]"]')
+        self.assertEqual(api.fields(row)["body"], r'["A\u005bB\u005d"]')
+
     def test_manifest(self):
         rows = list(api.cases())
         self.assertEqual(len(rows), 540)

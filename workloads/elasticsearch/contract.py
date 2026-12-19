@@ -297,14 +297,21 @@ def fields(row):
         "ok_status": str(row["status"]),
     }
     if "body" in row:
+        # nmbrs expands [name] even inside JSON strings. Escape only string
+        # contents so arrays and NDJSON boundaries retain their structure.
+        body = re.sub(
+            r'"(?:[^"\\]|\\.)*"',
+            lambda m: m[0].replace("[", r"\u005b").replace("]", r"\u005d"),
+            row["body"],
+        )
         op.update(
             content_type=content_type(row),
-            body=row["body"].replace("{", r"\{").replace("}", r"\}"),
+            body=body.replace("{", r"\{").replace("}", r"\}"),
         )
     return op
 
 
-def workload(dest, record_file, port):
+def workload(dest, record_file, port, reference=REFERENCE):
     with dest.open("w") as out:
         print("params:", file=out)
         for key, value in dict(
@@ -319,11 +326,11 @@ def workload(dest, record_file, port):
             "scenarios:\n  default: [contract]\nphases:\n  contract:\n    ops:",
             file=out,
         )
-        for row in cases():
+        for row in cases(reference):
             print("      " + row["id"] + ": " + compact(fields(row)), file=out)
 
 
-def compare(records, expected):
+def compare(records, expected, projection=project):
     for cycle, (row, actual) in enumerate(zip(expected, records, strict=True)):
         op = row["id"]
         if actual["cycle"] != cycle or actual["op"] != op:
@@ -336,16 +343,25 @@ def compare(records, expected):
             if actual["status"] != "error" or not match:
                 raise ValueError(f"{op}: failed operation ({kind or actual['status']})")
             yield op, "HTTP " + match[1]
-        elif project(op, actual.get("body")) != row["expect"]:
-            yield op, "body"
+        else:
+            observed = projection(op, actual.get("body"))
+            if observed != row["expect"]:
+                yield (
+                    op,
+                    (
+                        "body"
+                        if projection is project
+                        else f"expected {row['expect']}, received {observed}"
+                    ),
+                )
 
 
-def replay(binary, port):
+def replay(binary, port, reference=REFERENCE, projection=project):
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
         phase = work / "elastic.yaml"
         records = work / "records.jsonl"
-        workload(phase, records, port)
+        workload(phase, records, port, reference)
         with (work / "nmbrs.log").open("w+b") as log:
             run = subprocess.run(
                 [str(binary.resolve()), "run", f"workload={phase}"],
@@ -358,7 +374,7 @@ def replay(binary, port):
             if run.returncode or not records.exists():
                 log.seek(max(0, log.tell() - 1200))
                 raise RuntimeError(log.read().decode(errors="replace"))
-        return dict(compare(cases(records), cases()))
+        return dict(compare(cases(records), cases(reference), projection))
 
 
 def main():

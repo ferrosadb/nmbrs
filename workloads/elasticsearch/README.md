@@ -59,3 +59,41 @@ python3 workloads/elasticsearch/contract.py --record /tmp/elastic-v8.json
 
 The operation inventory comes from Elastic's Elasticsearch OpenAPI
 specification under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
+## Query regressions
+
+[behavior.py](behavior.py) builds a second workload with 14 setup requests
+and 138 queries. Run it on a fresh node. It creates `nmbrs-edge` and
+indexes twelve documents. Their text fields contain increasing prefixes
+of the same ten words. Changing the required match count by one changes
+which documents qualify.
+
+| Source | What the workload checks |
+| --- | --- |
+| [Elasticsearch #35293](https://github.com/elastic/elasticsearch/issues/35293) | A nested filter combines required and optional clauses. Test the Boolean condition in isolation and inside a constant-score query. |
+| [Elasticsearch #71403](https://github.com/elastic/elasticsearch/issues/71403) | Compare case-sensitive text matching with keyword queries and explicit ASCII case folding. |
+| [Elasticsearch #150699](https://github.com/elastic/elasticsearch/issues/150699) | Separate literal stars, question marks and backslashes from wildcard operators on plain keywords. Custom normalizers are outside this fixture. |
+| [Minimum match rules](https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-minimum-should-match) | Compare signed counts, percentages and conditional thresholds at the boundaries of each rule. |
+| [Match phrase](https://www.elastic.co/docs/reference/query-languages/query-dsl/query-dsl-match-query-phrase) | Compare empty and punctuation-only inputs with a nonempty control for each zero-term policy. |
+
+The issues supply scenarios. Elasticsearch 8.19.0 supplies the expected
+responses in [behavior.jsonl](behavior.jsonl). Compare exact totals, hit
+IDs including multiplicity, and each constant score. Tied hits may arrive
+in any order. The workload does not compare BM25 scores.
+
+Use the disposable node above. Run the following commands from the
+repository root with a fresh data directory for each command.
+
+```sh
+python3 workloads/elasticsearch/behavior.py 19219 > /tmp/behavior.jsonl
+PYTHONPATH=workloads/elasticsearch python3 - <<'PY'
+from pathlib import Path
+import behavior, contract
+contract.check_node(19219)
+failures = contract.replay(Path("target/debug/nmbrs"), 19219, behavior.REFERENCE, behavior.project)
+if failures:
+    raise SystemExit(str(failures))
+PY
+```
+
+Review the recorded file against the checked-in reference before replacing it.
